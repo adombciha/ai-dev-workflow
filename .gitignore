@@ -1,0 +1,6 @@
+auto-improve/logs/
+auto-improve/notes/*.md
+!auto-improve/notes/*.rules.md
+auto-improve/PAUSE
+__pycache__/
+.ruff_cache/

@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Exercises improve.sh end to end with a fake `claude` and DRY_RUN=1: no model calls, no push, no PR.
+# Usage: smoke-test.sh [repo] [weaken|reject|nodocs|flaky|execnochange|ci|readme|notrans|testerbug|testwrong|agycoder|converge]
+#   default — a harmless commit: must pass every gate and be marked "可自動 merge"
+#   weaken  — the fake agent adds a skipped test: the auto-merge gate must refuse it
+#   reject  — a harmless commit, but the fake AI reviewer blocks it: no auto-merge
+#   nodocs  — the docs step writes nothing: missing CHANGELOG must block the merge
+#   flaky   — the fake agent adds a test that fails only on its first run: the rerun must pass, the merge must wait
+#   execnochange — the fake executor commits but answers NO_CHANGE: no PR, status no_change
+#   readme  — (repo with README_<lang>.md) the docs step edits README.md: the translate step must sync the copies
+#   notrans — same, but the translator does nothing: the gate must report the unsynced translations
+#   testerbug — the independent tester (fake agy) writes a failing test: one tester retry, then the coder fixes the code
+#   testwrong — same, but the coder answers TEST_WRONG: the tester's tests are dropped and the PR says why
+#   agycoder  — the planner picks agy as the coder: agy's uncommitted edit is committed, Claude writes the tests
+#   converge  — the planner answers NO_CHANGE on every run: no coordinator, the 3rd run marks the repo converged, the 4th is skipped
+#   ci      — no run: ci_passed against a scripted fake gh (registration delay, pending, fail, endless hiccup)
+# Every mode also checks that the standing rules reach the plan, execute and review prompts.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+FAKE="$(mktemp -d)"
+trap 'rm -rf "$FAKE"' EXIT
+
+cat >"$FAKE/write-tester-test" <<'EOF'
+#!/usr/bin/env bash
+# the independent tester's work: one test (failing in testerbug/testwrong mode) plus a non-test file that must be dropped
+dir=.; [ -d tests ] && dir=tests
+echo stray >TESTER_STRAY.txt
+check='self.assertTrue(os.path.isdir("."))'
+if [ "${FAKE_MODE:-}" = testerbug ] || [ "${FAKE_MODE:-}" = testwrong ]; then
+  check='self.assertTrue(os.path.exists("SMOKE_FIXED.txt"), "smoke: not fixed yet")'
+fi
+printf 'import os\nimport unittest\n\n\nclass SmokeTester(unittest.TestCase):\n\n    def test_independent(self):\n        %s\n' "$check" >"$dir/test_smoke_tester.py"
+EOF
+cat >"$FAKE/agy" <<'EOF'
+#!/usr/bin/env bash
+# Antigravity stand-in: every call must carry the deny rules
+if [[ "$*" != *'"command(git push)"'* || "$*" != *"--dangerously-skip-permissions"* ]]; then
+  echo '{"response":"NO_CHANGE: smoke: agy was called without its deny rules"}'; exit 0
+fi
+if [[ "$*" == *"You are the TESTER"* ]]; then
+  "$FAKE_DIR/write-tester-test"
+  if [ "${FAKE_MODE:-}" = testerbug ] || [ "${FAKE_MODE:-}" = testwrong ]; then
+    echo '{"response":"BUG: smoke: SMOKE_FIXED.txt is missing"}'
+  else
+    echo '{"response":"TESTED: smoke tests by agy"}'
+  fi
+elif [[ "$*" == *"You are the EXECUTOR"* ]]; then # agy as the coder leaves its edit uncommitted
+  echo "smoke" >SMOKE_TEST.txt
+  echo '{"response":"PR_TITLE: test: smoke run\n## 為什麼\nsmoke"}'
+else
+  echo '{"response":"smoke: unexpected agy call"}'
+fi
+EOF
+chmod +x "$FAKE/write-tester-test" "$FAKE/agy"
+cat >"$FAKE/claude" <<'EOF'
+#!/usr/bin/env bash
+# plan phase runs with --permission-mode default, exec phase with acceptEdits
+if [[ "$*" == *"You are the COORDINATOR"* ]]; then  # coordinator phase (not "DIRECTION:": notebooks quote it)
+  touch "$FAKE_DIR/coordinator-called"
+  echo '{"result":"DIRECTION: smoke direction ok\nACTIONS:\n- none (dry run)"}'
+elif [[ "$*" == *"DOCUMENTATION writer"* ]]; then  # docs phase (runs with acceptEdits too)
+  if [ "${FAKE_MODE:-}" != nodocs ]; then
+    mkdir -p docs/zh-TW
+    # prettier-clean, or multi-agents' pre-commit rejects the commit
+    if [ -f CHANGELOG.md ]; then printf '\n## Smoke\n\n- smoke\n' >>CHANGELOG.md
+    else printf '# Changelog\n\n## [Unreleased]\n\n### Tests\n\n- smoke\n' >CHANGELOG.md; fi
+    printf '# 操作說明\n\nsmoke\n' >docs/zh-TW/操作說明.md
+    printf '# 軟體手冊\n\nsmoke\n' >docs/zh-TW/軟體手冊.md
+    git add CHANGELOG.md docs/zh-TW && git commit -q -m "docs: smoke"
+  fi
+  if [ "${FAKE_MODE:-}" = readme ] || [ "${FAKE_MODE:-}" = notrans ]; then
+    printf '\nsmoke readme line\n' >>README.md && git add README.md && git commit -q -m "docs: smoke readme"
+  fi
+  echo '{"result":"DOCS: smoke"}'
+elif [[ "$*" == *"VERDICT"* ]]; then  # AI review phase (its prompt defines the VERDICT reply)
+  if [[ "$*" != *"Standing rules"* ]]; then
+    echo '{"result":"VERDICT: BLOCK\n- smoke: standing rules missing from the review prompt"}'
+  elif [ "${FAKE_MODE:-}" = reject ]; then
+    echo '{"result":"VERDICT: BLOCK\n- smoke: reviewer rejected on purpose"}'
+  else
+    echo '{"result":"VERDICT: APPROVE\n- smoke: looks fine"}'
+  fi
+elif [[ "$*" == *"You are the TRANSLATOR"* ]]; then
+  if [ "${FAKE_MODE:-}" != notrans ]; then
+    for f in $README_TRANSLATIONS; do printf '\nsmoke readme line\n' >>"$f"; done
+    git add $README_TRANSLATIONS && git commit -q -m "docs: smoke sync"
+  fi
+  echo '{"result":"TRANSLATED: smoke"}'
+elif [[ "$*" == *"FIX ROUND"* ]]; then # the coder's one round after the independent tests failed
+  if [ "${FAKE_MODE:-}" = testwrong ]; then
+    echo '{"result":"TEST_WRONG: smoke: the test asks for something the plan does not"}'
+  else
+    echo fixed >SMOKE_FIXED.txt && git add SMOKE_FIXED.txt && git commit -q -m "fix: smoke"
+    echo '{"result":"FIXED: smoke: the marker was missing"}'
+  fi
+elif [[ "$*" == *"You are the TESTER"* ]]; then # Claude as the independent tester (when agy codes)
+  "$FAKE_DIR/write-tester-test"
+  echo '{"result":"TESTED: smoke tests by claude"}'
+elif [[ " $* " == *" acceptEdits "* ]]; then
+  if [[ "$*" != *"Standing rules"* ]]; then
+    echo '{"result":"NO_CHANGE: smoke: standing rules missing from the execute prompt"}'; exit 0
+  fi
+  if [ "${FAKE_MODE:-}" = flaky ]; then
+    dir=.; [ -d tests ] && dir=tests
+    printf 'import os\nimport unittest\n\n\nclass SmokeFlaky(unittest.TestCase):\n\n    def test_fails_first_run_only(self):\n        marker = os.path.join(os.environ["FAKE_DIR"], "flaky-ran")\n        first = not os.path.exists(marker)\n        open(marker, "w").close()\n        self.assertFalse(first, "smoke: fails on the first run only")\n' >"$dir/test_smoke_flaky.py"
+    git add "$dir/test_smoke_flaky.py"
+  elif [ "${FAKE_MODE:-}" = weaken ]; then
+    dir=.; [ -d tests ] && dir=tests
+    printf 'import unittest\n\n\n@unittest.skip("smoke: weakened")\nclass SmokeWeakened(unittest.TestCase):\n    def test_noop(self):\n        pass\n' >"$dir/test_smoke_weakened.py"
+    git add "$dir/test_smoke_weakened.py"
+  else
+    echo "smoke" >SMOKE_TEST.txt && git add SMOKE_TEST.txt
+  fi
+  git commit -q -m "test: smoke"
+  if [ "${FAKE_MODE:-}" = execnochange ]; then
+    echo '{"result":"NO_CHANGE: smoke: plan premise wrong"}'
+  else
+    echo '{"result":"PR_TITLE: test: smoke run\n## 為什麼\nsmoke"}'
+  fi
+elif [[ "$*" != *"Standing rules"* ]]; then
+  echo '{"result":"NO_CHANGE: smoke: standing rules missing from the plan prompt"}'
+else
+  if [ "${FAKE_MODE:-}" = converge ]; then
+    echo '{"result":"NOTES:\n- smoke notes: probed a module\nNO_CHANGE: smoke: nothing worth a PR"}'; exit 0
+  fi
+  coder=claude; if [ "${FAKE_MODE:-}" = agycoder ]; then coder=agy; fi
+  printf '{"result":"NOTES:\\n- smoke notes: probed nothing\\nDIFFICULTY: Easy\\nCODER: %s\\nPLAN:\\nWrite SMOKE_TEST.txt"}\n' "$coder"
+fi
+EOF
+chmod +x "$FAKE/claude"
+
+REPO_NAME="${1:-destiny-calculator}"
+MODE="${2:-}"
+if [ "$MODE" = ci ]; then
+  mkdir -p "$FAKE/bin"
+  cat >"$FAKE/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+# replays $FAKE_DIR/gh-script, one "<exit code> <output>" line per call; the last line repeats
+n=$(($(cat "$FAKE_DIR/gh-calls" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE_DIR/gh-calls"
+step="$(sed -n "${n}p" "$FAKE_DIR/gh-script")"; [ -n "$step" ] || step="$(tail -1 "$FAKE_DIR/gh-script")"
+printf '%b\n' "${step#* }"; exit "${step%% *}"
+EOF
+  chmod +x "$FAKE/bin/gh"
+  eval "$(sed -n '/^ci_passed() {/,/^}/p' "$HERE/improve.sh")"
+  check() { # <expected rc> <gh script lines...>
+    local want="$1" got=0; shift
+    printf '%s\n' "$@" >"$FAKE/gh-script"; rm -f "$FAKE/gh-calls"
+    PATH="$FAKE/bin:$PATH" FAKE_DIR="$FAKE" CI_POLL_SECONDS=0 ci_passed url || got=$?
+    [ "$got" = "$want" ] || { echo "ci_passed returned $got, wanted $want, for: $*"; exit 1; }
+  }
+  check 0 "1 no checks reported on the 'x' branch" "8 test\tpending\t0\tu" "0 test\tpass\t1m\tu"
+  check 1 "8 test\tpending\t0\tu" "1 test\tfail\t1m\tu"
+  check 1 "1 HTTP 502: Bad Gateway"
+  echo "smoke test OK (ci)"; exit 0
+fi
+run_improve() { FAKE_DIR="$FAKE" FAKE_MODE="$MODE" CLAUDE_BIN="$FAKE/claude" AGY_BIN="$FAKE/agy" SMOKE_STATE="$FAKE/state" DRY_RUN=1 "$HERE/improve.sh" "$REPO_NAME"; }
+mkdir -p "$FAKE/state"
+if [ "$MODE" = converge ]; then
+  status() { python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print(s["status"], s["detail"])' "$1"; }
+  for want in 1 2; do
+    got="$(status "$(run_improve)")"
+    [[ "$got" == "no_change smoke: nothing worth a PR（連續第 $want 輪"* ]] || { echo "run $want: $got"; exit 1; }
+  done
+  got="$(status "$(run_improve)")"; [[ "$got" == "converged 收斂："* ]] || { echo "run 3: $got"; exit 1; }
+  [ -f "$FAKE/state/$REPO_NAME.converged" ] || { echo "no converged marker"; exit 1; }
+  got="$(status "$(run_improve)")"; [[ "$got" == "skipped converged on "* ]] || { echo "run 4: $got"; exit 1; }
+  [ ! -e "$FAKE/coordinator-called" ] || { echo "the coordinator ran on a planner NO_CHANGE"; exit 1; }
+  echo "smoke test OK (converge)"; exit 0
+fi
+out="$(run_improve)"
+echo "$out"
+python3 - "$out" "$MODE" <<'EOF'
+import json, sys
+s, mode = json.loads(sys.argv[1]), sys.argv[2]
+if mode == "execnochange":
+    assert s["status"] == "no_change" and "smoke: plan premise wrong" in s["detail"], s
+    print("smoke test OK (execnochange)")
+    sys.exit()
+destiny = s["repo"] == "destiny-calculator"
+assert s["status"] == "dry_run", s
+assert s["detail"].startswith("test: smoke run"), s
+assert "claude-sonnet-5-5/medium" in s["detail"], s   # easy -> Sonnet 5.5 medium
+preview = open(s["log"].replace(".log", ".pr-preview.md")).read()
+assert "## 為什麼" in preview and "獨立測試：" in preview, preview
+notes = open(s["log"].replace(".log", ".notes-preview.md"), encoding="utf-8").read()
+assert "smoke notes: probed nothing" in notes and "→" in notes, notes
+assert "smoke direction ok" in notes, notes   # coordinator output reaches the notebook
+manual = s["repo"] == "multi-agents"          # AUTO_MERGE=0: the engine never merges itself
+merge_ok = "此 repo 設定為人工 merge" if manual else "可自動 merge"
+log = open(s["log"], encoding="utf-8").read()
+assert "🧪 獨立測試者（" in preview, preview
+assert "dropped: TESTER_STRAY.txt" in log and "test_smoke_tester.py" in log, "the tester's stray file was not dropped"
+if mode == "weaken":
+    assert "不自動 merge" in s["detail"] and "skip" in s["detail"], s
+elif mode == "nodocs":
+    assert "沒有更新 CHANGELOG.md" in s["detail"], s
+elif mode == "flaky":
+    assert "重跑才通過" in s["detail"] and "可自動 merge" not in s["detail"], s
+    assert "⚠️ 獨立測試第一次失敗" in preview, preview
+    assert "Flaky test:" in notes, notes
+elif mode == "readme":
+    assert "== translate:" in open(s["log"]).read(), "translate step did not run"
+    assert "沒有同步" not in s["detail"], s
+elif mode == "notrans":
+    assert "翻譯版" in s["detail"] and "沒有同步" in s["detail"], s
+elif mode == "testerbug":
+    assert "實作者據此修正" in preview and "== fix: claude-sonnet-5-5/medium" in log, preview
+    assert s["detail"].endswith(merge_ok), s
+elif mode == "testwrong":
+    assert "已撤下測試者的測試" in preview, preview
+    assert s["detail"].endswith(merge_ok), s
+elif mode == "agycoder":
+    assert "實作 agy gemini-4-neon-medium" in s["detail"] and "測試 claude-sonnet-5-5/medium" in s["detail"], s
+    assert "== exec: agy gemini-4-neon-medium" in log and "TESTED: smoke tests by claude" in preview, preview
+    assert s["detail"].endswith(merge_ok), s
+elif mode == "reject":
+    assert "AI 審查不通過" in s["detail"] and "rejected on purpose" in s["detail"], s
+else:
+    assert not destiny or "skipped" not in preview, "gitignored data (ephemeris) was not copied into the worktree: " + preview
+    assert "TESTED: smoke tests by agy" in preview and "測試 agy gemini-4-hydrogen-high" in s["detail"], preview
+    assert s["detail"].endswith(merge_ok), s
+print(f"smoke test OK ({mode or 'default'})")
+EOF

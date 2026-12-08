@@ -1,0 +1,25 @@
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n # ponytail: latest；怕大版本升級踩雷再釘版本號
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678" # 只開給本機；要從其他裝置連再拿掉 127.0.0.1
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # 讓 SSH node 連回 WSL 主機跑 auto-improve
+    environment:
+      - GENERIC_TIMEZONE=Asia/Taipei # Schedule trigger 用的時區，改成你的
+      - TZ=Asia/Taipei
+    volumes:
+      - n8n_data:/home/node/.n8n # workflows、credentials、encryption key 都在這
+
+  qdrant:
+    image: qdrant/qdrant # ponytail: latest；同 n8n，要穩定再釘版本
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333" # 只開給本機；Web UI 在 /dashboard。n8n 走內網用 http://qdrant:6333
+    volumes:
+      - qdrant_data:/qdrant/storage # 向量資料都在這
+
+volumes:
+  n8n_data:
+  qdrant_data:

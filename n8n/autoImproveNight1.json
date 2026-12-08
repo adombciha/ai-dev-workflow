@@ -1,0 +1,218 @@
+{
+  "name": "Auto-improve：持續自動改進（五個 repo 輪流跑）",
+  "nodes": [
+    {
+      "id": "38233599-d364-437f-b10d-5e8a0d944dc7",
+      "name": "每 10 分鐘",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/10 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "baa67789-e297-4185-b007-881fbe0135ee",
+      "name": "立即執行",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "e0d133f8-9b46-4f45-b096-5984c4f88a10",
+      "name": "multi-agents",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        300,
+        100
+      ],
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "improve multi-agents",
+        "cwd": "/"
+      },
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "sshWslAutoImpr01",
+          "name": "WSL 主機（auto-improve）"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "69ef04e8-cf2d-4b98-b7e7-6d6a27df26a4",
+      "name": "gitMCPApplication",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        520,
+        100
+      ],
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "improve gitMCPApplication",
+        "cwd": "/"
+      },
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "sshWslAutoImpr01",
+          "name": "WSL 主機（auto-improve）"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "f217a77a-78b2-4a46-9c12-9f893ab2bd99",
+      "name": "destiny-calculator",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        740,
+        100
+      ],
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "improve destiny-calculator",
+        "cwd": "/"
+      },
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "sshWslAutoImpr01",
+          "name": "WSL 主機（auto-improve）"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "db566689-f2f2-429f-918a-44b39c16061a",
+      "name": "stockMCP",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        960,
+        100
+      ],
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "improve stockMCP",
+        "cwd": "/"
+      },
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "sshWslAutoImpr01",
+          "name": "WSL 主機（auto-improve）"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "1512b8e8-d937-43b7-b4e3-3a5cfd6981be",
+      "name": "video-dubbing",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        1180,
+        100
+      ],
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "improve video-dubbing",
+        "cwd": "/"
+      },
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "sshWslAutoImpr01",
+          "name": "WSL 主機（auto-improve）"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "每 10 分鐘": {
+      "main": [
+        [
+          {
+            "node": "multi-agents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "立即執行": {
+      "main": [
+        [
+          {
+            "node": "multi-agents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "multi-agents": {
+      "main": [
+        [
+          {
+            "node": "gitMCPApplication",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "gitMCPApplication": {
+      "main": [
+        [
+          {
+            "node": "destiny-calculator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "destiny-calculator": {
+      "main": [
+        [
+          {
+            "node": "stockMCP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "stockMCP": {
+      "main": [
+        [
+          {
+            "node": "video-dubbing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Taipei"
+  }
+}
