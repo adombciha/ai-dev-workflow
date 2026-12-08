@@ -20,7 +20,7 @@ If a manual does not exist yet, write it for the whole current software (read th
 Rules:
 - Describe only what the code actually does now. Check the code; never document planned or imagined features.
 - Write for this software's real users: non-engineers for an end-user app, developers for a developer tool.
-- Keep commands, file paths, code identifiers and product names in their original form.
+- Keep commands, file paths, code identifiers and product names in their original form, except home-directory paths: write `~/...`, never `/home/<user>/...` (the docs are on GitHub, and some repositories are public).
 
 ## Make the Chinese read like a person wrote it
 Before committing, revise every Chinese sentence you wrote with the guidelines below. They are written about English; apply their intent to Chinese: no filler or throat-clearing, no inflated significance, no formulaic lists of three, no decorative bold or headings, no chatbot phrasing, no restating what the reader already knows — plain, direct and specific.

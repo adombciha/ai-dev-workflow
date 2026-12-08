@@ -218,7 +218,8 @@ export RULES="${RULES:-(none yet)}"
 READ_TOOLS=("Read" "Glob" "Grep" "TodoWrite" "mcp__codebase-memory-mcp"
   "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"
   "Bash(gh issue list:*)" "Bash(gh issue view:*)" "Bash(gh pr list:*)" "Bash(gh pr view:*)"
-  "Bash($REPO/.venv/bin/python:*)" "Bash(ls:*)" "Bash(cat:*)" "Bash(grep:*)" "Bash(find:*)" "Bash(wc:*)")
+  "Bash($REPO/.venv/bin/python:*)" "Bash(ls:*)" "Bash(cat:*)" "Bash(grep:*)" "Bash(find:*)" "Bash(wc:*)"
+  "Bash($HOME/.local/bin/ruff check:*)" "Bash(ruff check:*)") # multi-agents' TEST_CMD lints: denied ruff = no commit (2026-12-08)
 
 render_prompt() { python3 -c 'import os,string,sys; print(string.Template(open(sys.argv[1]).read()).safe_substitute(os.environ))' "$1"; }
 run_claude() { # <plan|exec|fix|tester|docs|translate|review|coord> <model> <effort> <timeout> <template> <json_out>
@@ -533,7 +534,9 @@ review_gate() { # [pr_url] — appends the AI verdict to $blockers; posts the re
   [ -z "$blockers" ] || return 0
   ai_review
   if [ -n "${1:-}" ]; then
-    gh pr comment "$1" --body "$(printf '### AI 審查（%s / %s）：%s\n\n%s' "$REVIEW_MODEL" "$REVIEW_EFFORT" "$REVIEW_VERDICT" "$REVIEW_TEXT")" || true
+    local comment
+    comment="$(printf '### AI 審查（%s / %s）：%s\n\n%s' "$REVIEW_MODEL" "$REVIEW_EFFORT" "$REVIEW_VERDICT" "$REVIEW_TEXT")"
+    gh pr comment "$1" --body "${comment//"$HOME"\//"~/"}" || true # home paths as ~/ on GitHub (user, 2026-12-08)
   fi
   if [ "$REVIEW_VERDICT" != APPROVE ]; then blockers="AI 審查不通過：$(printf '%s\n' "$REVIEW_TEXT" | one_line)"; fi
 }
@@ -549,7 +552,8 @@ if [ "${DRY_RUN:-0}" = 1 ]; then # smoke-test.sh: stop before anything leaves th
   exit 0
 fi
 git push --quiet -u origin "$BRANCH"
-url="$(gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "$body")"
+# GitHub text shows home paths as ~/, never /home/<user>/ (user, 2026-12-08: 「路徑一律寫成 ~/」)
+url="$(gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "${body//"$HOME"\//"~/"}")"
 blockers="$(automerge_blockers "$url" | one_line)"
 review_gate "$url"
 merge_pr() { # repos allow different methods (stockMCP: rebase only) — use the first one accepted

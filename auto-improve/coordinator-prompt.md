@@ -23,6 +23,7 @@ $NOTES
 - You may open new issues now: $COORD_CAN_OPEN. If yes, open at most 2, with titles starting with `[協調者]`, written in Traditional Chinese (繁體中文). If no, only comment and tidy.
 - Search existing issues first (`gh issue list --state all --limit 50`); never duplicate an open issue or a plan task.
 - Never propose new dependencies, CI changes, secrets, or tuning numeric parameters/strategy to improve a metric.
+- In issues and comments write home-directory paths as `~/...`, never `/home/<user>/...`: they are public.
 
 ## Final reply — machine-parsed, output nothing else
 DIRECTION: <two or three sentences, in Traditional Chinese, on whether the project is heading the right way and why>

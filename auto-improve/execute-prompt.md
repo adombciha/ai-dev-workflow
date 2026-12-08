@@ -26,6 +26,7 @@ If the plan turns out to be wrong or impossible, do not improvise a different ta
 - Add new dependencies, change CI configuration, or touch secrets, credentials, or .env files.
 - Tune numeric parameters, thresholds, strategy rules, or model weights just to improve a metric or backtest result.
 - Make sweeping rewrites or rename public APIs.
+- Write a home-directory path as `/home/<user>/...` in code, docs or the PR description: write `~/...` or a path relative to the repository root (the text ends up on GitHub, and some repositories are public).
 
 ## Final reply — machine-parsed, output nothing else
 If you committed the improvement:

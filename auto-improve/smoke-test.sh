@@ -64,8 +64,9 @@ elif [[ "$*" == *"DOCUMENTATION writer"* ]]; then  # docs phase (runs with accep
     # prettier-clean, or multi-agents' pre-commit rejects the commit
     if [ -f CHANGELOG.md ]; then printf '\n## Smoke\n\n- smoke\n' >>CHANGELOG.md
     else printf '# Changelog\n\n## [Unreleased]\n\n### Tests\n\n- smoke\n' >CHANGELOG.md; fi
-    printf '# 操作說明\n\nsmoke\n' >docs/zh-TW/操作說明.md
-    printf '# 軟體手冊\n\nsmoke\n' >docs/zh-TW/軟體手冊.md
+    for m in 操作說明 軟體手冊; do # append: multi-agents' tests read the real manuals (PR #70, 2026-12-08)
+      if [ -f "docs/zh-TW/$m.md" ]; then printf '\nsmoke\n' >>"docs/zh-TW/$m.md"; else printf '# %s\n\nsmoke\n' "$m" >"docs/zh-TW/$m.md"; fi
+    done
     git add CHANGELOG.md docs/zh-TW && git commit -q -m "docs: smoke"
   fi
   if [ "${FAKE_MODE:-}" = readme ] || [ "${FAKE_MODE:-}" = notrans ]; then
