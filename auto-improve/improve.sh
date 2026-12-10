@@ -50,6 +50,17 @@ pick_roles() { # <difficulty> <coder: claude|agy> -> CODER / TESTER = (backend m
   else
     CODER=(claude "$EXEC_MODEL" "$EXEC_EFFORT"); TESTER=(agy "$agy_tester" -)
   fi
+  local left; left="$(agy_weekly_left)"
+  if [ -n "$left" ] && [ "$left" -lt "$AGY_MIN_WEEKLY" ]; then # keep runs going on Claude until the weekly reset
+    local other="claude-opus-5-5"; [ "$EXEC_MODEL" = claude-opus-5-5 ] && other="claude-sonnet-5-5"
+    CODER=(claude "$EXEC_MODEL" "$EXEC_EFFORT"); TESTER=(claude "$other" "$EXEC_EFFORT") # tests by another model
+    echo "== agy Gemini weekly quota ${left}% < ${AGY_MIN_WEEKLY}%: coder and tester run on Claude"
+  fi
+}
+AGY_MIN_WEEKLY=10 # % of agy's Gemini weekly limit below which Gemini stages go to Claude (user, 2026-12-09: 「可以」)
+agy_weekly_left() { # Gemini weekly limit remaining in %; empty when agy can't tell (then nothing changes)
+  timeout 60 "${AGY_BIN:-agy}" usage 2>/dev/null |
+    awk -F'\t' '$1 == "Gemini Models" && $2 == "Weekly Limit Remaining" { sub("%", "", $3); print $3 + 0; exit }' || true
 }
 label() { if [ "$1" = agy ]; then echo "agy $2"; else echo "$2/$3"; fi; } # <backend> <model> <effort>
 
