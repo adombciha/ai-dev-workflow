@@ -13,7 +13,8 @@
 #   testwrong — same, but the coder answers TEST_WRONG: the tester's tests are dropped and the PR says why
 #   agycoder  — the planner picks agy as the coder: agy's uncommitted edit is committed, Claude writes the tests
 #   converge  — the planner answers NO_CHANGE on every run: no coordinator, the 3rd run marks the repo converged, the 4th is skipped
-#   ci      — no run: ci_passed against a scripted fake gh (registration delay, pending, fail, endless hiccup)
+#   ci      — no run: ci_passed against a scripted fake gh (registration delay, pending, fail, endless hiccup),
+#             and create_pr's retries (refused once, failed call that still made the PR, gives up after 4 tries)
 # Every mode also checks that the standing rules reach the plan, execute and review prompts.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -152,6 +153,18 @@ EOF
   check 0 "1 no checks reported on the 'x' branch" "8 test\tpending\t0\tu" "0 test\tpass\t1m\tu"
   check 1 "8 test\tpending\t0\tu" "1 test\tfail\t1m\tu"
   check 1 "1 HTTP 502: Bad Gateway"
+  eval "$(sed -n '/^create_pr() {/,/^}/p' "$HERE/improve.sh")"
+  pr() { # <expected url or FAIL> <expected gh calls> <gh script lines: create, then list after each failure...>
+    local want="$1" calls="$2" got BASE=master BRANCH=b title=t body=x; shift 2
+    printf '%s\n' "$@" >"$FAKE/gh-script"; rm -f "$FAKE/gh-calls"
+    got="$(PATH="$FAKE/bin:$PATH" FAKE_DIR="$FAKE" PR_RETRY_SECONDS=0 create_pr 2>/dev/null || echo FAIL)"
+    [ "$got" = "$want" ] && [ "$(cat "$FAKE/gh-calls")" = "$calls" ] ||
+      { echo "create_pr gave '$got' after $(cat "$FAKE/gh-calls") gh calls, wanted '$want' after $calls, for: $*"; exit 1; }
+  }
+  pr u/1 1 "0 u/1"
+  pr u/2 3 "1 connect: connection refused" "0 " "0 u/2"
+  pr u/3 2 "1 timeout" "0 u/3" # the failed create had made the PR
+  pr FAIL 8 "1 refused" "0 " "1 refused" "0 " "1 refused" "0 " "1 refused" "0 "
   echo "smoke test OK (ci)"; exit 0
 fi
 run_improve() { FAKE_DIR="$FAKE" FAKE_MODE="$MODE" CLAUDE_BIN="$FAKE/claude" AGY_BIN="$FAKE/agy" SMOKE_STATE="$FAKE/state" DRY_RUN=1 "$HERE/improve.sh" "$REPO_NAME"; }

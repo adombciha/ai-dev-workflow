@@ -563,8 +563,18 @@ if [ "${DRY_RUN:-0}" = 1 ]; then # smoke-test.sh: stop before anything leaves th
   exit 0
 fi
 git push --quiet -u origin "$BRANCH"
-# GitHub text shows home paths as ~/, never /home/<user>/ (user, 2026-12-08: 「路徑一律寫成 ~/」)
-url="$(gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "${body//"$HOME"\//"~/"}")"
+create_pr() { # prints the PR URL; retried: one refused connection to api.github.com ended a finished run (2026-12-10)
+  local url="" i
+  for i in 1 2 3 4; do
+    # GitHub text shows home paths as ~/, never /home/<user>/ (user, 2026-12-08: 「路徑一律寫成 ~/」)
+    url="$(gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "${body//"$HOME"\//"~/"}")" && break
+    url="$(gh pr list --head "$BRANCH" --json url -q '.[0].url' || true)" # a failed call may still have created it
+    [ -n "$url" ] && break
+    [ "$i" = 4 ] || sleep "${PR_RETRY_SECONDS:-30}"
+  done
+  [ -n "$url" ] && printf '%s\n' "$url"
+}
+url="$(create_pr)"
 blockers="$(automerge_blockers "$url" | one_line)"
 review_gate "$url"
 merge_pr() { # repos allow different methods (stockMCP: rebase only) — use the first one accepted
