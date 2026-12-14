@@ -24,6 +24,7 @@ $NOTES
 - Search existing issues first (`gh issue list --state all --limit 50`); never duplicate an open issue or a plan task.
 - Never propose new dependencies, CI changes, secrets, or tuning numeric parameters/strategy to improve a metric.
 - In issues and comments write home-directory paths as `~/...`, never `/home/<user>/...`: they are public.
+- Write to GitHub only with `$GH_POST` and the same arguments `gh` takes (e.g. `$GH_POST issue create --title "..." --body "..."`); plain `gh` may only read. Pass text with `--body`, not `--body-file`. If it refuses a post for personal data, remove that data and retry once, or drop the post.
 
 ## Final reply — machine-parsed, output nothing else
 DIRECTION: <two or three sentences, in Traditional Chinese, on whether the project is heading the right way and why>

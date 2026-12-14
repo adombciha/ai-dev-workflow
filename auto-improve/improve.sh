@@ -172,6 +172,9 @@ fi
 cd "$REPO"
 git fetch --quiet origin
 BASE="$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)" # local origin/HEAD may be unset
+PUBLIC_REPO=1 # unknown visibility counts as public: the privacy check (step 5) then runs
+if [ "$(gh repo view --json visibility -q .visibility 2>/dev/null || true)" = PRIVATE ]; then PUBLIC_REPO=0; fi
+export PUBLIC_REPO GH_POST="$HERE/gh-post"
 
 open_auto="$(gh pr list --state open --json headRefName -q '[.[] | select(.headRefName | startswith("auto/"))] | length')"
 if [ "${DRY_RUN:-0}" != 1 ] && [ "$open_auto" -gt 0 ]; then summary skipped "" "an auto/ PR is still open; review it first"; exit 0; fi
@@ -190,7 +193,7 @@ IN_PROGRESS="$(
 
 cleanup() { # the local branch is never needed afterwards: pushed work lives on origin
   git -C "$REPO" worktree remove --force "$WT" 2>/dev/null || true
-  git -C "$REPO" branch -D "$BRANCH" 2>/dev/null || true
+  [ "${KEEP_BRANCH:-0}" = 1 ] || git -C "$REPO" branch -D "$BRANCH" 2>/dev/null || true # kept when the privacy check held it back
 }
 trap cleanup EXIT
 git worktree add --quiet -b "$BRANCH" "$WT" "origin/$BASE"
@@ -243,8 +246,9 @@ run_claude() { # <plan|exec|fix|tester|docs|translate|review|coord> <model> <eff
     coord) # reads code; writes only GitHub issues/comments (never in a dry run)
       deny+=("Edit" "Write")
       if [ "${DRY_RUN:-0}" != 1 ]; then
-        tools+=("Bash(gh issue comment:*)" "Bash(gh issue close:*)" "Bash(gh pr comment:*)")
-        if [ "$COORD_CAN_OPEN" = yes ]; then tools+=("Bash(gh issue create:*)"); fi
+        # writes only through gh-post, which runs the privacy check first (user, 2026-12-14)
+        tools+=("Bash($GH_POST issue comment:*)" "Bash($GH_POST issue close:*)" "Bash($GH_POST pr comment:*)")
+        if [ "$COORD_CAN_OPEN" = yes ]; then tools+=("Bash($GH_POST issue create:*)"); fi
       fi ;;
     *) deny+=("Edit" "Write") ;;
   esac
@@ -299,10 +303,17 @@ if [ "${DRY_RUN:-0}" != 1 ]; then echo $(($(cat "$RUNS_FILE" 2>/dev/null || echo
 NOTES="$(tail -n 150 "$HERE/notes/$NAME.md" 2>/dev/null || true)"
 [ -n "$NOTES" ] || NOTES="(empty — no earlier runs recorded yet)"
 export NOTES
-# Open issues are planned first. When every open issue is a [審查] one (it already names the cause and the fix),
-# plan at medium effort. Trial (user, 2026-12-07): keep it only if PR quality holds; the PR footer shows the effort.
-open_issues="$(gh issue list --state open --limit 50 --json title -q '.[].title' 2>/dev/null || true)"
-if [ -n "$open_issues" ] && ! grep -qv '^\[審查\]' <<<"$open_issues"; then PLAN_EFFORT="medium"; fi
+# Open issues are planned first. When every open issue already names its cause and fix, plan at medium effort.
+# Trial (user, 2026-12-07): keep it only if PR quality holds; the PR footer shows the effort. Since 2026-12-14
+# (user) Gemini Decision 1 judges each non-[審查] issue (decision.py); without it, only all-[審查] means medium.
+open_json="$(gh issue list --state open --limit 50 --json title,body 2>/dev/null || echo '[]')"
+if decided="$(python3 -I "$HERE/decision.py" plan-effort <<<"$open_json")"; then
+  PLAN_EFFORT="$(sed -n 1p <<<"$decided")"
+  echo "== plan effort $PLAN_EFFORT: $(sed -n 2p <<<"$decided")"
+else
+  open_issues="$(python3 -c 'import json,sys; print("\n".join(i["title"] for i in json.load(sys.stdin)))' <<<"$open_json" 2>/dev/null || true)"
+  if [ -n "$open_issues" ] && ! grep -qv '^\[審查\]' <<<"$open_issues"; then PLAN_EFFORT="medium"; fi
+fi
 rc=0
 run_claude plan "$PLAN_MODEL" "$PLAN_EFFORT" 60m "$HERE/plan-prompt.md" "$LOGDIR/$NAME-$TS.plan.json" || rc=$?
 plan_out="$(result_of "$LOGDIR/$NAME-$TS.plan.json")"
@@ -531,7 +542,13 @@ one_line() { sed -z 's/\n$//; s/\n/；/g'; }
 
 # 5. AI review (only when the mechanical gate passed — no point paying for a review that can't merge anyway)
 ai_review() { # sets REVIEW_VERDICT (APPROVE|BLOCK) and REVIEW_TEXT
-  local rc=0 out
+  local rc=0 out decided
+  # Docs/tests-only or clearly low-risk diffs get a medium-effort review (user, 2026-12-14: Gemini Decision 1
+  # judges the diff in decision.py); without Decision 1 the review stays at REVIEW_EFFORT.
+  if decided="$(git diff "origin/$BASE...HEAD" | python3 -I "$HERE/decision.py" review-effort)"; then
+    REVIEW_EFFORT="$(sed -n 1p <<<"$decided")"
+    echo "== review effort $REVIEW_EFFORT: $(sed -n 2p <<<"$decided")"
+  fi
   run_claude review "$REVIEW_MODEL" "$REVIEW_EFFORT" 30m "$HERE/review-prompt.md" "$LOGDIR/$NAME-$TS.review.json" || rc=$?
   out="$(result_of "$LOGDIR/$NAME-$TS.review.json")"
   REVIEW_VERDICT="$(sed -n 's/^VERDICT: *//p' <<<"$out" | head -1 | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' || true)"
@@ -551,6 +568,24 @@ review_gate() { # [pr_url] — appends the AI verdict to $blockers; posts the re
   fi
   if [ "$REVIEW_VERDICT" != APPROVE ]; then blockers="AI 審查不通過：$(printf '%s\n' "$REVIEW_TEXT" | one_line)"; fi
 }
+
+# 5. privacy (user, 2026-12-14: 「本機檢查 + Decision 1」): on a public repo nothing with personal data is pushed
+privacy_gate() { # stdin: text about to go public; returns 1 (reason in PRIVACY_REASON) when it must stay local
+  local decided rc=0
+  [ "$PUBLIC_REPO" = 1 ] || return 0
+  decided="$(python3 -I "$HERE/decision.py" privacy)" || rc=$?
+  if [ "$rc" = 3 ]; then echo "== privacy: local scan passed; Decision 1 unavailable"; return 0; fi
+  if [ "$rc" -ne 0 ]; then PRIVACY_REASON="privacy check failed (rc=$rc)"; return 1; fi
+  echo "== privacy: $(tr '\n' ' ' <<<"$decided")"
+  [ "$(sed -n 1p <<<"$decided")" = blocked ] || return 0
+  PRIVACY_REASON="$(sed -n 2p <<<"$decided")"
+  return 1
+}
+if ! privacy_gate < <(printf '%s\n%s\n' "$title" "${body//"$HOME"\//"~/"}"; git log --format=%B "origin/$BASE..HEAD"; git diff "origin/$BASE...HEAD"); then
+  KEEP_BRANCH=1
+  summary privacy_blocked "" "$title · 隱私檢查擋下（$PRIVACY_REASON），沒有 push；本機分支 $BRANCH 留給 maintainer 檢查"
+  exit 0
+fi
 
 if [ "${DRY_RUN:-0}" = 1 ]; then # smoke-test.sh: stop before anything leaves this machine
   printf '%s\n%s\n' "$title" "$body" >"$LOGDIR/$NAME-$TS.pr-preview.md"
