@@ -17,6 +17,10 @@ unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN # never bill the API; use the subsc
 # Unattended runs stay out of Hindsight memory: its hooks and MCP server read this file instead of
 # ~/.hindsight/coding-agent.json. (Path/bank opt-outs can't work: worktrees inherit the main checkout's bank.)
 export HINDSIGHT_CONFIG="$(cd "$(dirname "$0")" && pwd)/hindsight-off.json"
+# context-mode and TokenEconomizer are for interactive sessions only (owner, 2026-12-16): unattended runs keep
+# the behaviour the pipeline was measured with. TE_DISABLE also reaches agy's TokenEconomizer hooks.
+export TE_DISABLE=1
+PLUGINS_OFF='{"enabledPlugins":{"context-mode@context-mode":false,"tokeneconomizer@tokeneconomizer":false,"impeccable@impeccable":false}}'
 
 PLAN_MODEL="claude-opus-5-5"; PLAN_EFFORT="high"
 REVIEW_MODEL="claude-opus-5-5"; REVIEW_EFFORT="high" # adversarial AI review before any auto-merge
@@ -194,6 +198,8 @@ IN_PROGRESS="$(
 cleanup() { # the local branch is never needed afterwards: pushed work lives on origin
   git -C "$REPO" worktree remove --force "$WT" 2>/dev/null || true
   [ "${KEEP_BRANCH:-0}" = 1 ] || git -C "$REPO" branch -D "$BRANCH" 2>/dev/null || true # kept when the privacy check held it back
+  # the worktree's codebase-memory index is useless once the worktree is gone (owner, 2026-12-16: 256 of them, 3.5 GB)
+  codebase-memory-mcp cli delete_project --project "$(sed 's|^/||; s|/|-|g' <<<"$WT")" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 git worktree add --quiet -b "$BRANCH" "$WT" "origin/$BASE"
@@ -255,7 +261,7 @@ run_claude() { # <plan|exec|fix|tester|docs|translate|review|coord> <model> <eff
   prompt="$(render_prompt "$tmpl")"
   echo "== $mode: $model/$effort start $(date -Is)"
   timeout "$limit" "${CLAUDE_BIN:-claude}" -p "$prompt" --model "$model" --effort "$effort" --permission-mode "$perm" \
-    --output-format json --allowedTools "${tools[@]}" --disallowedTools "${deny[@]}" >"$out" || rc=$?
+    --output-format json --settings "$PLUGINS_OFF" --allowedTools "${tools[@]}" --disallowedTools "${deny[@]}" >"$out" || rc=$?
   echo "== $mode end $(date -Is) rc=$rc"
   return "$rc"
 }
