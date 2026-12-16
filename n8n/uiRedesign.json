@@ -1,0 +1,52 @@
+{
+  "id": "uiRedesign",
+  "name": "uiRedesign（手動：UI 大改版）",
+  "nodes": [
+    {
+      "id": "c1a6e3f0-0001-4f00-9000-000000000001",
+      "name": "立即執行",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "id": "c1a6e3f0-0002-4f00-9000-000000000002",
+      "name": "設定：repo / engine",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [240, 0],
+      "notes": "repo: destiny-calculator 或 stockMCP。engine: agy（gemini-4-neon-high）或 claude（Opus 5.5 high）。改好再按 Execute。跑完開 PR，永遠不自動 merge。",
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            { "id": "a1", "name": "repo", "value": "destiny-calculator", "type": "string" },
+            { "id": "a2", "name": "engine", "value": "agy", "type": "string" }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c1a6e3f0-0003-4f00-9000-000000000003",
+      "name": "redesign（SSH）",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [480, 0],
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "=redesign {{ $json.repo }} {{ $json.engine }}",
+        "cwd": "/"
+      },
+      "credentials": {
+        "sshPrivateKey": { "id": "sshWslAutoImpr01", "name": "WSL 主機（auto-improve）" }
+      }
+    }
+  ],
+  "connections": {
+    "立即執行": { "main": [[{ "node": "設定：repo / engine", "type": "main", "index": 0 }]] },
+    "設定：repo / engine": { "main": [[{ "node": "redesign（SSH）", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
