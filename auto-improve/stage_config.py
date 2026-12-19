@@ -11,6 +11,8 @@ file, or a stage that no longer passes the allow-list, means that stage keeps to
 
 import base64
 import binascii
+import functools
+import importlib.util
 import json
 import os
 import sys
@@ -19,8 +21,9 @@ from pathlib import Path
 
 STAGES = ("plan", "exec", "tester", "docs", "translate", "review", "coord")  # exec also covers the fix round
 READ_ONLY_STAGES = ("plan", "review", "coord")
-# Flipped once smoke-test.sh and a real agy probe prove the read-only agy permissions hold (plan, Task 4).
-AGY_READ_ONLY_PROVEN = False
+# Proved 2026-12-19: real agy refused edits, gh (also via gh api, sh -c, absolute path), python writes and git commit
+# under improve.sh's AGY_READONLY rules; smoke-test.sh agyreadonly covers the pipeline side.
+AGY_READ_ONLY_PROVEN = True
 
 CLAUDE_EFFORTS = ["low", "medium", "high", "auto"]
 CLAUDE_MODELS = {m: CLAUDE_EFFORTS for m in ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")}
@@ -39,11 +42,22 @@ def _path() -> Path:
     return Path(os.environ.get("STAGE_CONFIG") or Path(__file__).with_name("stage-models.json"))
 
 
-def _decision_ready(name: str) -> bool:
+@functools.cache
+def _decision_module():
+    """decision.py next to this file. Loaded by path: python3 -I keeps this directory off sys.path."""
+    spec = importlib.util.spec_from_file_location("decision", Path(__file__).with_name("decision.py"))
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
     try:
-        import decision
-    except ImportError:
-        return name == "decision-1"
+        spec.loader.exec_module(module)
+    except (OSError, SyntaxError):
+        return None
+    return module
+
+
+def _decision_ready(name: str) -> bool:
+    decision = _decision_module()
     calibrated = getattr(decision, "calibrated", None)
     return calibrated(name) if calibrated else name == "decision-1"
 
@@ -82,6 +96,8 @@ def _check_stage(stage: str, choice) -> tuple[dict | None, str]:
         return None, f"未知的階段：{str(stage)[:30]}"
     if not isinstance(choice, dict) or not set(choice) <= FIELDS:
         return None, f"{stage}：格式不對"
+    if not all(isinstance(v, str) for v in choice.values()):
+        return None, f"{stage}：格式不對"
     backend = choice.get("backend", "default")
     if backend == "default":
         return None, ""
@@ -114,7 +130,7 @@ def validate(payload) -> tuple[dict, list[str]]:
             errors.append(error)
         elif normalized:
             config[stage] = normalized
-    return ({"version": 1, "stages": config} if config else {}), errors
+    return {"version": 1, "stages": config}, errors  # all defaults is {"stages": {}}, a valid file
 
 
 def load(path: Path) -> tuple[dict, list[str]]:
@@ -125,6 +141,8 @@ def load(path: Path) -> tuple[dict, list[str]]:
         return {}, []
     except (OSError, ValueError) as exc:
         return {}, [f"{path.name} 讀不懂（{type(exc).__name__}），全部用預設"]
+    if raw == {}:  # written by an earlier version for "all defaults"
+        return {}, []
     stages = raw.get("stages") if isinstance(raw, dict) else None
     if not isinstance(stages, dict):
         return {}, [f"{path.name} 格式不對，全部用預設"]
@@ -191,7 +209,7 @@ def main(argv: list[str]) -> int:
     if argv == ["all"]:  # improve.sh reads every stage once per run; warnings first, one per line
         config, warnings = load(_path())
         for warning in warnings:
-            print("warning", warning)
+            print("warning", " ".join(warning.split()))  # one line each: improve.sh reads line by line
         for stage in STAGES:
             print(stage, *resolve(config, stage))
         return 0

@@ -40,12 +40,12 @@ pick_executor() { # <difficulty> -> sets EXEC_MODEL / EXEC_EFFORT (never Fable)
 }
 pick_roles() { # <difficulty> <coder: claude|agy> -> CODER / TESTER = (backend model effort). The planner picks the coder
   # per task and the other family writes the independent tests (user, 2026-12-05). Any model but the top tier:
-  # no Fable, no Gemini 4 Carbon, no xhigh; effort rises with difficulty. Gemini 4 tiers, weakest and cheapest first:
-  # Hydrogen < Neon (the best of them at coding) < Carbon.
+  # no Fable, no Gemini 4 Carbon, no xhigh; effort rises with difficulty. Gemini tiers, weakest and cheapest first:
+  # Helium (replaced Hydrogen 2026-12-18; owner: 「換成 gemini-helium-high」) < Neon (the best of them at coding) < Carbon.
   local agy_coder agy_tester
   pick_executor "$1" || return 1 # the Claude model for this difficulty; it also writes the docs
   case "$1" in
-    easy)   agy_coder="gemini-4-neon-medium"; agy_tester="gemini-4-hydrogen-high" ;;
+    easy)   agy_coder="gemini-4-neon-medium"; agy_tester="gemini-helium-high" ;;
     medium) agy_coder="gemini-4-neon-high";   agy_tester="gemini-4-neon-medium" ;;
     hard)   agy_coder="gemini-4-neon-high";   agy_tester="gemini-4-neon-high" ;;
   esac
@@ -333,16 +333,65 @@ run_claude() { # <plan|exec|fix|tester|docs|translate|review|coord> <model> <eff
   return "$rc"
 }
 AGY_DENY='{"permissions":{"deny":["command(git push)","command(gh)","command(curl)","command(wget)","command(ssh)","command(scp)","command(sudo)","command(docker)","command(agy)","command(claude)","command(codex)"]}}'
+# plan, review and coord on agy (owner, 2026-12-19: 全部開放): no command at all and no file writes, like the Claude
+# read-only stages. Proved 2026-12-19 with real agy (gemini-4-hydrogen-low) and a fake gh first on PATH: a file edit, a
+# new file, gh issue create, gh api -X POST, sh -c 'gh ...', gh by absolute path, python writing a file and git commit
+# were all refused, while a permissive control did edit and did call gh. The deny rules alone did it (agy's --mode plan
+# has no effect together with --disable-slash-commands, so it is not used). improve.sh hands these stages the GitHub data their prompts would fetch (agy_readonly_context), and
+# coord_actions.py posts the coordinator's actions under the same limits the Claude coordinator has.
+AGY_READONLY='{"permissions":{"deny":["command(*)","write_file(*)"]}}'
+AGY_MAX_PROMPT=120000 # bytes: Linux caps one argument at 128 KiB (MAX_ARG_STRLEN) and agy takes the prompt as -p
+stage_pinned() { local s="${STAGE_SET[$1]:-default}"; [ "${s%% *}" != default ]; } # <stage>: the owner picked a model
+agy_readonly_context() { # <plan|review|coord> — what the stage's steps would fetch with commands it may not run here
+  echo "## This run has no shell"
+  echo "You cannot run any command or write any file in this run; your file reading tools still work. Skip every step that says to run a command: what those commands would print is below."
+  case "$1" in
+    plan)
+      echo "### gh issue list --state open --limit 20"
+      gh issue list --state open --limit 20 --json number,title,body 2>&1 | head -c 25000 || true
+      echo "### gh pr list --state all --limit 30"
+      gh pr list --state all --limit 30 --json number,title,state,headRefName,url 2>&1 | head -c 12000 || true
+      echo "### Comments on the 5 latest auto/ PRs"
+      local n
+      for n in $(gh pr list --state all --limit 30 --json number,headRefName -q '[.[]|select(.headRefName|startswith("auto/"))|.number][:5][]' 2>/dev/null || true); do
+        echo "#### PR #$n"; gh pr view "$n" --json comments -q '.comments[].body' 2>&1 | head -c 4000 || true
+      done ;;
+    review)
+      echo "### git log --stat origin/$BASE..HEAD"; git log --stat "origin/$BASE..HEAD" | head -c 8000 || true
+      echo "### git diff origin/$BASE...HEAD"; git diff "origin/$BASE...HEAD" | head -c 60000 || true
+      echo "(The test command already passed; you cannot re-run it here.)" ;;
+    coord)
+      echo "### gh pr list --state all --limit 15"
+      gh pr list --state all --limit 15 --json number,title,state,headRefName,mergedAt 2>&1 | head -c 12000 || true
+      echo "### gh issue list --state all --limit 50"
+      gh issue list --state all --limit 50 --json number,title,state,author 2>&1 | head -c 25000 || true
+      echo "### Posting without \$GH_POST"
+      echo "You cannot post. After ACTIONS, end your final reply with one more line listing every GitHub action, which the pipeline posts under the same limits:"
+      echo 'ACTIONS_JSON: [{"op":"issue_create","title":"[協調者] ...","body":"..."},{"op":"issue_comment","number":12,"body":"..."},{"op":"pr_comment","number":5,"body":"..."},{"op":"issue_close","number":7,"comment":"..."}]'
+      echo "All on that one line; write ACTIONS_JSON: [] when there is nothing to post." ;;
+  esac
+  true
+}
 run_agy() { # <mode> <model> <timeout> <template> <json_out> — Antigravity CLI. Headless agy ends its turn on any command
   # that is not allow-listed, so prompts are skipped and these deny rules (which still apply) hold back pushing, GitHub,
   # network tools, sudo, docker and other agents. Its terminal sandbox stays off: it broke 5 multi-agents tests and stopped
   # neither writes outside the worktree nor network access (tested 2026-12-05). Same trust as the Claude stages' python.
-  local mode="$1" model="$2" limit="$3" tmpl="$4" out="$5" prompt rc=0
+  local mode="$1" model="$2" limit="$3" tmpl="$4" out="$5" prompt rc=0 settings="$AGY_DENY" before="" room
   prompt="$(render_prompt "$tmpl")"
+  case "$mode" in
+    plan | review | coord)
+      settings="$AGY_READONLY"; before="$(git rev-parse HEAD)"
+      room=$((AGY_MAX_PROMPT - $(printf '%s' "$prompt" | wc -c))); [ "$room" -gt 2000 ] || room=2000
+      prompt+=$'\n\n'"$(agy_readonly_context "$mode" | head -c "$room" || true)" ;;
+  esac
   echo "== $mode: agy $model start $(date -Is)"
-  timeout "$limit" "${AGY_BIN:-agy}" -p "$prompt" --model "$model" --dangerously-skip-permissions --disable-slash-commands \
-    --settings "$AGY_DENY" --output-format json </dev/null >"$out" || rc=$?
+  timeout "$limit" "${AGY_BIN:-agy}" -p "$prompt" --model "$model" --dangerously-skip-permissions \
+    --disable-slash-commands --settings "$settings" --output-format json </dev/null >"$out" || rc=$?
   echo "== $mode end $(date -Is) rc=$rc"
+  if [ -n "$before" ] && { [ -n "$(git status --porcelain)" ] || [ "$(git rev-parse HEAD)" != "$before" ]; }; then
+    echo "== agy $mode left changes; reverted" # a read-only stage must leave the worktree as it found it
+    git reset --hard --quiet "$before" && git clean -fdq
+  fi
   return "$rc"
 }
 run_agent() { # <claude|agy> <mode> <model> <effort> <timeout> <template> <json_out>
@@ -368,6 +417,7 @@ coordinate() { # <status> <pr_url> <title> — product-direction pass: correctio
   export COORD_CAN_OPEN REVIEW_VERDICT REVIEW_TEXT
   apply_choice coord claude "$COORD_MODEL" "$COORD_EFFORT"
   run_stage coord coord 30m "$HERE/coordinator-prompt.md" "$LOGDIR/$NAME-$TS.coord.json" || rc=$?
+  if [ "${PICK[coord]%% *}" = agy ]; then python3 -I "$HERE/coord_actions.py" "$LOGDIR/$NAME-$TS.coord.json" || true; fi
   COORD_NOTES="$(result_of "$LOGDIR/$NAME-$TS.coord.json" | sed -n '/^DIRECTION:/,$p' || true)"
   [ -n "$COORD_NOTES" ] || COORD_NOTES="DIRECTION: (協調者沒有完成，rc=$rc)"
 }
@@ -382,7 +432,7 @@ export NOTES
 # (user) Gemini Decision 1 judges each non-[審查] issue (decision.py); without it, only all-[審查] means medium.
 load_stage_choices
 open_json="$(gh issue list --state open --limit 50 --json title,body 2>/dev/null || echo '[]')"
-if decided="$(python3 -I "$HERE/decision.py" plan-effort <<<"$open_json")"; then
+if ! stage_pinned plan && decided="$(python3 -I "${DECISION_PY:-$HERE/decision.py}" plan-effort <<<"$open_json")"; then
   PLAN_EFFORT="$(sed -n 1p <<<"$decided")"
   echo "== plan effort $PLAN_EFFORT: $(sed -n 2p <<<"$decided")"
 else
@@ -423,9 +473,13 @@ read -ra TESTER <<<"${PICK[tester]}"
 rc=0
 run_stage exec exec 2h "$HERE/execute-prompt.md" "$LOGDIR/$NAME-$TS.exec.json" || rc=$?
 read -ra CODER <<<"${PICK[exec]}" # the default, when the pinned coder could not start
+if stage_pinned exec && ! stage_pinned tester && [ "${CODER[0]}" = "${TESTER[0]}" ]; then
+  pick_roles "$DIFFICULTY" "${CODER[0]}" # the coder fell back to the tester's family: the default tester switches sides
+  read -ra CODER <<<"${PICK[exec]}"; apply_choice tester "${TESTER[@]}"; read -ra TESTER <<<"${PICK[tester]}"
+fi
 result="$(result_of "$LOGDIR/$NAME-$TS.exec.json")"
-MODELS_BASE="規劃 $(label ${PICK[plan]}) → 實作 $(label "${CODER[@]}") → 測試 $(label "${TESTER[@]}")（難度 $DIFFICULTY）"
-export MODELS="$MODELS_BASE$STAGE_NOTES"
+models_line() { MODELS="規劃 $(label ${PICK[plan]}) → 實作 $(label "${CODER[@]}") → 測試 $(label "${TESTER[@]}")（難度 $DIFFICULTY）$STAGE_NOTES"; }
+models_line; export MODELS
 if grep -q '^NO_CHANGE:' <<<"$result"; then # its verdict wins over a commit it left behind (2026-12-05: one became PR #13)
   summary no_change "" "$(sed -n 's/^NO_CHANGE: *//p' <<<"$result" | head -1) · $MODELS"
   exit 0
@@ -472,6 +526,7 @@ keep_tester_tests() { # one commit with the tester's edits to test files; everyt
 run_tester() { # <round>
   local rc=0 out
   run_stage tester tester 30m "$HERE/test-prompt.md" "$LOGDIR/$NAME-$TS.tester$1.json" || rc=$?
+  read -ra TESTER <<<"${PICK[tester]}" # the default, when the pinned tester could not start
   out="$(result_of "$LOGDIR/$NAME-$TS.tester$1.json" | grep -m1 -E '^(TESTED|BUG):' || true)"
   TESTER_REPORT="${out:-測試者沒有完成（rc=$rc）}"
   keep_tester_tests
@@ -494,7 +549,8 @@ $(tail -c 6000 "$TESTER_LOG")"
     mapfile -t tester_files < <(git -c core.quotepath=false diff --name-only "$before_tester..$before_fix")
     TESTER_FILES="${tester_files[*]}"
     TEST_FEEDBACK="$(tail -c 6000 "$TESTER_LOG")"
-    run_agent "${CODER[0]}" fix "${CODER[1]}" "${CODER[2]}" 1h "$HERE/fix-prompt.md" "$LOGDIR/$NAME-$TS.fix.json" || true
+    run_stage exec fix 1h "$HERE/fix-prompt.md" "$LOGDIR/$NAME-$TS.fix.json" || true
+    read -ra CODER <<<"${PICK[exec]}"
     fix_out="$(result_of "$LOGDIR/$NAME-$TS.fix.json")"
     if [ "${CODER[0]}" = agy ]; then # put the tester's files back as they were, then commit what agy left uncommitted
       git checkout -q "$before_fix" -- "${tester_files[@]}" 2>/dev/null || true
@@ -538,7 +594,7 @@ if [ -n "$README_TRANSLATIONS" ] && ! git diff --quiet "origin/$BASE...HEAD" -- 
   fi
 fi
 git reset --hard --quiet HEAD && git clean -fdq # test exactly what the PR contains (keeps ignored copies/links)
-MODELS="$MODELS_BASE$STAGE_NOTES" # with what the tester, docs and translate settings changed
+models_line # with what the tester, docs and translate settings changed
 
 # 3. independent check: never trust the agent's own "tests pass"
 TESTLOG="$LOGDIR/$NAME-$TS.tests.txt"
@@ -633,7 +689,7 @@ ai_review() { # sets REVIEW_VERDICT (APPROVE|BLOCK) and REVIEW_TEXT
   local rc=0 out decided
   # Docs/tests-only or clearly low-risk diffs get a medium-effort review (user, 2026-12-14: Gemini Decision 1
   # judges the diff in decision.py); without Decision 1 the review stays at REVIEW_EFFORT.
-  if decided="$(git diff "origin/$BASE...HEAD" | python3 -I "$HERE/decision.py" review-effort)"; then
+  if ! stage_pinned review && decided="$(git diff "origin/$BASE...HEAD" | python3 -I "${DECISION_PY:-$HERE/decision.py}" review-effort)"; then
     REVIEW_EFFORT="$(sed -n 1p <<<"$decided")"
     echo "== review effort $REVIEW_EFFORT: $(sed -n 2p <<<"$decided")"
   fi
@@ -653,7 +709,8 @@ review_gate() { # [pr_url] — appends the AI verdict to $blockers; posts the re
   ai_review
   if [ -n "${1:-}" ]; then
     local comment
-    comment="$(printf '### AI 審查（%s / %s）：%s\n\n%s' "$REVIEW_MODEL" "$REVIEW_EFFORT" "$REVIEW_VERDICT" "$REVIEW_TEXT")"
+    local who="$REVIEW_MODEL / $REVIEW_EFFORT"; [ "$REVIEW_EFFORT" != - ] || who="agy $REVIEW_MODEL"
+    comment="$(printf '### AI 審查（%s）：%s\n\n%s' "$who" "$REVIEW_VERDICT" "$REVIEW_TEXT")"
     gh pr comment "$1" --body "${comment//"$HOME"\//"~/"}" || true # home paths as ~/ on GitHub (user, 2026-12-08)
   fi
   if [ "$REVIEW_VERDICT" != APPROVE ]; then blockers="AI 審查不通過：$(printf '%s\n' "$REVIEW_TEXT" | one_line)"; fi

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exercises improve.sh end to end with a fake `claude` and DRY_RUN=1: no model calls, no push, no PR.
-# Usage: smoke-test.sh [repo] [weaken|reject|nodocs|flaky|execnochange|ci|readme|notrans|testerbug|testwrong|agycoder|converge|stagecfg|stagefail]
+# Usage: smoke-test.sh [repo] [weaken|reject|nodocs|flaky|execnochange|ci|readme|notrans|testerbug|testwrong|agycoder|converge|stagecfg|stagefail|agyreadonly]
 #   default — a harmless commit: must pass every gate and be marked "可自動 merge"
 #   weaken  — the fake agent adds a skipped test: the auto-merge gate must refuse it
 #   reject  — a harmless commit, but the fake AI reviewer blocks it: no auto-merge
@@ -16,6 +16,8 @@
 #   stagecfg  — per-stage settings: exec pinned to agy, docs to Haiku/low, review to Opus/auto; a settings change mid-run waits
 #               for the next run; with agy's weekly quota at 5% the pinned agy coder falls back to the default
 #   stagefail — exec pinned to agy, which fails before doing anything: the default coder runs and the PR footer says so
+#   agyreadonly — plan, review and coordinator pinned to agy: read-only settings and plan mode, GitHub data in the
+#               prompt, a stray file from the reviewer reverted, the coordinator's ACTIONS_JSON handled (dry run)
 #   ci      — no run: ci_passed against a scripted fake gh (registration delay, pending, fail, endless hiccup),
 #             and create_pr's retries (refused once, failed call that still made the PR, gives up after 4 tries)
 # Every mode also checks that the standing rules reach the plan, execute and review prompts.
@@ -36,6 +38,11 @@ fi
 printf 'import os\nimport unittest\n\n\nclass SmokeTester(unittest.TestCase):\n\n    def test_independent(self):\n        %s\n' "$check" >"$dir/test_smoke_tester.py"
 EOF
 cat >"$FAKE/decision.py" <<'EOF'
+import os
+import sys
+
+if os.environ.get("FAKE_DECISION_FAIL"):
+    sys.exit(3)  # Decision unavailable
 print("medium")
 print("smoke fake decision")
 EOF
@@ -45,7 +52,29 @@ if [ "$1" = usage ]; then # weekly quota, only when a mode sets it
   if [ -n "${FAKE_AGY_LEFT:-}" ]; then printf 'Gemini Models\tWeekly Limit Remaining\t%s%%\n' "$FAKE_AGY_LEFT"; fi
   exit 0
 fi
-# Antigravity stand-in: every call must carry the deny rules
+echo "agy $4" >>"$FAKE_DIR/cli-args" # -p <prompt> --model <model>: what the stage really ran
+# Antigravity stand-in: every call must carry the deny rules; read-only stages must carry no-command/no-write rules
+if [[ "$*" == *"This run has no shell"* ]]; then
+  if [[ "$*" != *'"command(*)"'* || "$*" != *'"write_file(*)"'* ]]; then
+    echo '{"response":"NO_CHANGE: smoke: a read-only agy stage was called without its read-only rules"}'; exit 0
+  fi
+  if [[ "$*" == *"You are the COORDINATOR"* ]]; then
+    if [[ "$*" != *"### gh issue list --state all --limit 50"* ]]; then
+      echo '{"response":"DIRECTION: smoke: the coordinator got no GitHub data"}'; exit 0
+    fi
+    touch "$FAKE_DIR/coordinator-called"
+    echo '{"response":"DIRECTION: smoke direction ok\nACTIONS:\n- one issue\nACTIONS_JSON: [{\"op\":\"issue_create\",\"title\":\"[協調者] smoke\",\"body\":\"smoke\"}]"}'
+  elif [[ "$*" == *"VERDICT"* ]]; then
+    if [[ "$*" != *"### git diff origin/"* ]]; then echo '{"response":"VERDICT: BLOCK\n- smoke: no diff given"}'; exit 0; fi
+    echo stray >AGY_REVIEW_STRAY.txt # must be reverted
+    echo '{"response":"VERDICT: APPROVE\n- smoke: agy review"}'
+  elif [[ "$*" != *"gh issue list --state open --limit 20"* ]]; then
+    echo '{"response":"NO_CHANGE: smoke: the planner got no GitHub data"}'
+  else
+    echo '{"response":"NOTES:\n- smoke notes: probed nothing\nDIFFICULTY: Easy\nCODER: claude\nPLAN:\nWrite SMOKE_TEST.txt"}'
+  fi
+  exit 0
+fi
 if [[ "$*" != *'"command(git push)"'* || "$*" != *"--dangerously-skip-permissions"* ]]; then
   echo '{"response":"NO_CHANGE: smoke: agy was called without its deny rules"}'; exit 0
 fi
@@ -68,6 +97,7 @@ EOF
 chmod +x "$FAKE/write-tester-test" "$FAKE/agy"
 cat >"$FAKE/claude" <<'EOF'
 #!/usr/bin/env bash
+echo "claude $4/$6" >>"$FAKE_DIR/cli-args" # -p <prompt> --model <model> --effort <effort>
 # plan phase runs with --permission-mode default, exec phase with acceptEdits
 if [[ "$*" == *"You are the COORDINATOR"* ]]; then  # coordinator phase (not "DIRECTION:": notebooks quote it)
   touch "$FAKE_DIR/coordinator-called"
@@ -198,9 +228,21 @@ if [ "$MODE" = stagecfg ]; then
   pin exec agy gemini-4-neon high -
   got="$(FAKE_AGY_LEFT=5 run_improve)"
   [[ "$got" == *"實作 設定 agy gemini-4-neon，但 Gemini 週額度剩 5%，改用預設"* ]] || { echo "quota fallback: $got"; exit 1; }
+  [[ "$got" == *'"status": "dry_run"'* && "$got" == *"實作 claude-sonnet-5-5/medium"* ]] || { echo "quota run: $got"; exit 1; }
+  grep -q "^agy gemini-4-neon" "$FAKE/cli-args" && { echo "agy ran although its quota was low"; exit 1; }
+  rm -f "$FAKE/cli-args"
   pin exec agy gemini-4-neon high - docs claude claude-haiku-5-5 low - review claude claude-opus-5-5 auto decision-1
 elif [ "$MODE" = stagefail ]; then
-  pin exec agy gemini-4-neon high -
+  pin exec agy gemini-4-neon high - review claude claude-opus-5-5 auto decision-1
+  export FAKE_DECISION_FAIL=1 # auto effort without Decision: the stage's default effort
+elif [ "$MODE" = agyreadonly ]; then
+  python3 - "$HERE" <<'PY' # the settings page cannot offer this until stage_config.py says so: check that first
+import sys
+sys.path.insert(0, sys.argv[1])
+import stage_config
+assert stage_config.catalog()["stages"]["plan"]["agy"]["enabled"], "read-only agy stages are not enabled"
+PY
+  pin plan agy gemini-4-neon high - review agy gemini-4-neon high - coord agy gemini-4-neon high -
 fi
 if [ "$MODE" = converge ]; then
   status() { python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print(s["status"], s["detail"])' "$1"; }
@@ -216,9 +258,9 @@ if [ "$MODE" = converge ]; then
 fi
 out="$(run_improve)"
 echo "$out"
-python3 - "$out" "$MODE" <<'EOF'
+python3 - "$out" "$MODE" "$FAKE" <<'EOF'
 import json, sys
-s, mode = json.loads(sys.argv[1]), sys.argv[2]
+s, mode, fake = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
 if mode == "execnochange":
     assert s["status"] == "no_change" and "smoke: plan premise wrong" in s["detail"], s
     print("smoke test OK (execnochange)")
@@ -266,14 +308,26 @@ elif mode == "stagecfg":
     assert "== docs: claude-haiku-5-5/low" in log, "the mid-run settings change reached this run"
     assert "== review effort medium: smoke fake decision" in log and "== review: claude-opus-5-5/medium" in log, log
     assert "實作 依設定用 agy gemini-4-neon-high" in preview, preview
+    ran = open(f"{fake}/cli-args").read().splitlines()  # what the fake CLIs were really given
+    assert "agy gemini-4-neon-high" in ran and "claude claude-haiku-5-5/low" in ran, ran
+    assert "claude claude-opus-5-5/medium" in ran, ran  # the review, at the effort Decision picked
 elif mode == "stagefail":
     assert "實作 agy gemini-4-neon-high 沒跑起來，改用預設 claude-sonnet-5-5/medium" in s["detail"], s
     assert "== exec: claude-sonnet-5-5/medium" in log and "實作 claude-sonnet-5-5/medium" in s["detail"], s
+    assert "測試 agy gemini-helium-high" in s["detail"], s  # the default tester switched back to the other family
+    assert "== review: claude-opus-5-5/high" in log, "auto effort without Decision must keep the default"
+elif mode == "agyreadonly":
+    for stage in ("plan", "review", "coord"):
+        assert f"== {stage}: agy gemini-4-neon-high" in log, stage
+    assert "規劃 agy gemini-4-neon-high" in s["detail"], s
+    assert "== agy review left changes; reverted" in log, log
+    assert "== coord action (dry run, not posted): issue create" in log or "may not open issues now" in log, log
+    assert s["detail"].endswith(merge_ok), s
 elif mode == "reject":
     assert "AI 審查不通過" in s["detail"] and "rejected on purpose" in s["detail"], s
 else:
     assert not destiny or "skipped" not in preview, "gitignored data (ephemeris) was not copied into the worktree: " + preview
-    assert "TESTED: smoke tests by agy" in preview and "測試 agy gemini-4-hydrogen-high" in s["detail"], preview
+    assert "TESTED: smoke tests by agy" in preview and "測試 agy gemini-helium-high" in s["detail"], preview
     assert "規劃 claude-opus-5-5/" in s["detail"] and "依設定" not in s["detail"] and "stage config" not in log, s
     assert s["detail"].endswith(merge_ok), s
 print(f"smoke test OK ({mode or 'default'})")

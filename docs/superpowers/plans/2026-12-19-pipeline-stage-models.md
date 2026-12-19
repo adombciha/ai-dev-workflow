@@ -169,3 +169,6 @@
 - 拿掉「同一家、額度用完就不重跑」：沒跑起來的呼叫在開始前就失敗，不花額度，重跑一次的代價可以忽略。
 - `ssh-entry.sh` 的 payload 規則用 `[A-Za-z0-9+/=]+`，不用 `{1,22000}`：bash 的正規表示式遇到大上限會慢到卡住（實測）。長度上限只在 `stage_config.py`。
 - agy 的型號清單出現 Gemini Helium，這版不列。
+- 第 4 步改成「唯讀的 agy 完全不能跑指令」（`command(*)` 與 `write_file(*)` deny，加 `--mode plan`），不放行任何唯讀的 `gh`：`improve.sh` 先抓好規劃、審查、協調者需要的 GitHub 資料和 diff 放進 prompt。協調者在回覆最後一行列出 `ACTIONS_JSON`，由 `coord_actions.py` 經 `gh-post` 發出。真 agy 探針（含寬鬆設定的對照組）證明 deny 規則本身就擋得住。代價：agy 規劃者不能跑測試或 `git log`，只能讀程式碼。
+- Gemini Helium（2026-12-18，取代 Hydrogen）加進設定頁；簡單任務的測試者預設從 `gemini-4-hydrogen-high` 改成 `gemini-helium-high`（owner：「換成 gemini-helium-high」）。
+- 最後的整體審查（agy `gemini-4-neon-high`，2026-12-19）列了 11 點，全部屬實並已修正：`python3 -I` 下 `stage_config.py` 讀不到 `decision.py`（改依路徑載入）；存「全部預設」寫出 `{}` 被當成壞檔；型別錯誤與含換行的值會讓程式中斷；唯讀 agy 的 prompt 可能超過 Linux 單一參數 128 KiB（附加資料縮小，總長上限 120000 bytes）；實作或測試者退回預設後 `TESTER` 與頁尾沒更新；fix 回合沒走退回；指定模型的階段仍先打一次預設的 Decision，smoke 也會連到真的 Decision；agy 審查留言顯示 `/ -`；`--mode plan` 和 `--disable-slash-commands` 一起用時沒有作用（已拿掉，deny 規則本身已證明夠用）。smoke 的假 CLI 現在會記錄實際收到的模型與思考程度。
