@@ -42,7 +42,7 @@ n8n schedule (every 10 minutes) → SSH → improve.sh <repo>, for 5 repositorie
   4.  Mechanical gate All tests pass, under 300 changed lines of non-test code, no deleted or
                       weakened tests, CI green
   5.  AI review       Claude Opus reviews the diff looking for reasons NOT to merge; skipped when step 4 failed
-  Merge: 3 repositories merge automatically; the Orchestrator is always reviewed by a human first
+  Merge: the other repositories merge automatically; the Orchestrator merges itself only for pull requests that just move code, and a human reviews every other one first
   Coordinator: Claude Opus looks at the result as a product lead and opens issues to steer the next runs
 ```
 

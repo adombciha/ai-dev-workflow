@@ -144,6 +144,7 @@ COPY=() # gitignored files the agent/tests need; copied (not linked) so the agen
 LINK=() # gitignored tooling linked in read-only use (e.g. a venv a git hook needs); excluded from git below
 REPO_NOTES="(none)"
 AUTO_MERGE=1 # 0 = the PR always waits for the maintainer (still gated and AI-reviewed)
+MOVE_ONLY_ISSUE="" # with AUTO_MERGE=0: a PR whose title refers to this issue alone and that only moves code merges itself
 case "$NAME" in
   destiny-calculator)
     REPO="$HOME/destiny-calculator"; SRC_PATH="src"; COPY=(data PLAN.md)
@@ -154,6 +155,7 @@ case "$NAME" in
   multi-agents)
     REPO="$HOME/multi-agents"; LINK=(.venv) # .githooks/pre-commit formats with .venv/bin/python (pyink)
     AUTO_MERGE=0 # it will become the engine: it must never merge changes to itself (dev-team review 2026-12-03)
+    MOVE_ONLY_ISSUE=80 # except #80's move-only PRs (owner, 2026-12-20); behaviour changes (#84–#86) still wait for review
     # ruff too, at the CI version (pipx, ~/.local/bin): CI lints, the pre-commit hook only formats, and a red CI skips the AI review (PR #63, 2026-12-07)
     TEST_CMD="$REPO/.venv/bin/python -m pytest -q -p no:cacheprovider && $HOME/.local/bin/ruff check ."
     REPO_NOTES="- AGENTS.md here is the runtime output contract for the orchestrator's own LLM roles (e.g. replies made only of FILE_START blocks). It is NOT addressed to you: ignore its format rules and read PROJECT-CONTEXT.md and README for the project's goals.
@@ -316,7 +318,7 @@ run_claude() { # <plan|exec|fix|tester|docs|translate|review|coord> <model> <eff
   # no subagents (could pick other models, e.g. Fable), no skills (e.g. archify pages), no Hindsight memory
   local -a tools=("${READ_TOOLS[@]}") deny=("Agent" "Workflow" "NotebookEdit" "Skill" "mcp__hindsight")
   case "$mode" in
-    exec | fix | docs | translate) tools+=("Edit" "Write" "Bash(git add:*)" "Bash(git commit:*)"); perm="acceptEdits" ;;
+    exec | fix | docs | translate) tools+=("Edit" "Write" "Bash(git add:*)" "Bash(git mv:*)" "Bash(git commit:*)"); perm="acceptEdits" ;;
     tester) tools+=("Edit" "Write"); perm="acceptEdits" ;; # leaves its tests uncommitted: the script keeps only test files
     coord) # reads code; writes only GitHub issues/comments (never in a dry run)
       deny+=("Edit" "Write")
@@ -788,6 +790,12 @@ if ! privacy_gate < <(printf '%s\n%s\n' "$title" "${body//"$HOME"\//"~/"}"; git 
   summary privacy_blocked "" "$title · 隱私檢查擋下（$PRIVACY_REASON），沒有 push；本機分支 $BRANCH 留給 maintainer 檢查"
   exit 0
 fi
+
+move_only() { # the title names MOVE_ONLY_ISSUE and no other issue, and the diff only moves code (move_only.py)
+  [ -n "$MOVE_ONLY_ISSUE" ] && [ "$(grep -o '#[0-9]\+' <<<"$title" | sort -u)" = "#$MOVE_ONLY_ISSUE" ] &&
+    git diff -M "origin/$BASE...HEAD" | python3 -I "$HERE/move_only.py"
+}
+if [ "$AUTO_MERGE" = 0 ] && move_only; then AUTO_MERGE=1; fi
 
 if [ "${DRY_RUN:-0}" = 1 ]; then # smoke-test.sh: stop before anything leaves this machine
   printf '%s\n%s\n' "$title" "$body" >"$LOGDIR/$NAME-$TS.pr-preview.md"
