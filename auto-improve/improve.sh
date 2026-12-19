@@ -68,6 +68,73 @@ agy_weekly_left() { # Gemini weekly limit remaining in %; empty when agy can't t
 }
 label() { if [ "$1" = agy ]; then echo "agy $2"; else echo "$2/$3"; fi; } # <backend> <model> <effort>
 
+# Per-stage model settings (owner, 2026-12-19; stage_config.py, set from the n8n page). Read once per run, so a change
+# made mid-run waits for the next run. Nothing set, or an unreadable file, keeps every stage on its default below.
+declare -A STAGE_SET=() PICK=() DEF=()
+declare -A STAGE_ZH=([plan]=規劃 [exec]=實作 [tester]=測試 [docs]=文件 [translate]=翻譯 [review]=審查 [coord]=協調者)
+STAGE_NOTES="" # what the settings changed this run; appended to MODELS, so a run with nothing set reads as before
+stage_note() { STAGE_NOTES+="；$1"; echo "== stage config: $1"; }
+load_stage_choices() {
+  local stage rest
+  while read -r stage rest; do
+    if [ "$stage" = warning ]; then echo "== stage config: $rest"; else STAGE_SET[$stage]="$rest"; fi
+  done < <(python3 -I "$HERE/stage_config.py" all 2>/dev/null || true)
+}
+apply_choice() { # <stage> <backend> <model> <effort> (this run's default) -> PICK[stage], DEF[stage] = "backend model effort"
+  local stage="$1" b m e d decided cmd input left
+  DEF[$stage]="$2 $3 $4"; PICK[$stage]="$2 $3 $4"
+  read -r b m e d <<<"${STAGE_SET[$stage]:-default - - -}"
+  if [ "$b" = default ]; then return 0; fi
+  if [ "$b" = agy ]; then
+    left="$(agy_weekly_left)"
+    if [ -n "$left" ] && [ "$left" -lt "$AGY_MIN_WEEKLY" ]; then
+      stage_note "${STAGE_ZH[$stage]} 設定 agy $m，但 Gemini 週額度剩 ${left}%，改用預設"; return 0
+    fi
+  fi
+  if [ "$e" = auto ]; then # Decision 1 or 2 picks medium or high; when it can't answer, the stage's default effort
+    case "$stage" in
+      plan) cmd=plan-effort; input="$open_json" ;;
+      review) cmd=review-effort; input="$(git diff "origin/$BASE...HEAD")" ;;
+      *) cmd=task-effort; input="$PLAN" ;;
+    esac
+    if decided="$(DECISION_MODEL="$d" python3 -I "${DECISION_PY:-$HERE/decision.py}" "$cmd" <<<"$input")"; then
+      e="$(sed -n 1p <<<"$decided")"; echo "== $stage effort $e: $(sed -n 2p <<<"$decided")"
+    else
+      e="$4"; case "$e" in low | medium | high) ;; *) e=high ;; esac
+    fi
+  fi
+  if [ "$b" = agy ]; then PICK[$stage]="agy $m-$e -"; else PICK[$stage]="claude $m $e"; fi
+  stage_note "${STAGE_ZH[$stage]} 依設定用 $(label ${PICK[$stage]})"
+}
+# How a CLI fails before doing anything (checked 2026-12-19 with an unknown model): claude exits 1 with "is_error": true
+# and "duration_api_ms": 0; agy exits 1 with "status": "ERROR" and an empty "conversation_id". A quota refusal is assumed
+# to look the same. A timeout (124), a commit or an edit means the stage ran: no second try.
+did_not_start() { # <rc> <json_out> <HEAD before>
+  [ "$1" -ne 124 ] && [ "$(git rev-parse HEAD)" = "$3" ] && [ -z "$(git status --porcelain)" ] || return 1
+  python3 -c '
+import json, sys
+rc = int(sys.argv[2])
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(0 if rc else 1)
+started = (d.get("duration_api_ms") or 0) > 0 or bool(d.get("conversation_id"))
+failed = rc != 0 or d.get("is_error") or d.get("status") == "ERROR"
+sys.exit(0 if failed and not started else 1)' "$2" "$1"
+}
+run_stage() { # <stage> <mode> <timeout> <template> <json_out> — runs PICK[stage]; a pinned pick that could not start
+  local rc=0 before b m e # runs once more on the default (DEF[stage]), and the PR footer says so
+  before="$(git rev-parse HEAD)"
+  read -r b m e <<<"${PICK[$1]}"
+  run_agent "$b" "$2" "$m" "$e" "$3" "$4" "$5" || rc=$?
+  if [ "${PICK[$1]}" != "${DEF[$1]}" ] && did_not_start "$rc" "$5" "$before"; then
+    stage_note "${STAGE_ZH[$1]} $(label "$b" "$m" "$e") 沒跑起來，改用預設 $(label ${DEF[$1]})"
+    PICK[$1]="${DEF[$1]}"; read -r b m e <<<"${PICK[$1]}"; rc=0
+    run_agent "$b" "$2" "$m" "$e" "$3" "$4" "$5" || rc=$?
+  fi
+  return "$rc"
+}
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 NAME="${1:-}"
 SRC_PATH=""
@@ -299,7 +366,8 @@ coordinate() { # <status> <pr_url> <title> — product-direction pass: correctio
   open_coord="$(gh issue list --state open --search "協調者 in:title" --json number -q length 2>/dev/null || echo "$MAX_OPEN_COORD_ISSUES")"
   if [ "$open_coord" -lt "$MAX_OPEN_COORD_ISSUES" ]; then COORD_CAN_OPEN=yes; else COORD_CAN_OPEN=no; fi
   export COORD_CAN_OPEN REVIEW_VERDICT REVIEW_TEXT
-  run_claude coord "$COORD_MODEL" "$COORD_EFFORT" 30m "$HERE/coordinator-prompt.md" "$LOGDIR/$NAME-$TS.coord.json" || rc=$?
+  apply_choice coord claude "$COORD_MODEL" "$COORD_EFFORT"
+  run_stage coord coord 30m "$HERE/coordinator-prompt.md" "$LOGDIR/$NAME-$TS.coord.json" || rc=$?
   COORD_NOTES="$(result_of "$LOGDIR/$NAME-$TS.coord.json" | sed -n '/^DIRECTION:/,$p' || true)"
   [ -n "$COORD_NOTES" ] || COORD_NOTES="DIRECTION: (協調者沒有完成，rc=$rc)"
 }
@@ -312,6 +380,7 @@ export NOTES
 # Open issues are planned first. When every open issue already names its cause and fix, plan at medium effort.
 # Trial (user, 2026-12-07): keep it only if PR quality holds; the PR footer shows the effort. Since 2026-12-14
 # (user) Gemini Decision 1 judges each non-[審查] issue (decision.py); without it, only all-[審查] means medium.
+load_stage_choices
 open_json="$(gh issue list --state open --limit 50 --json title,body 2>/dev/null || echo '[]')"
 if decided="$(python3 -I "$HERE/decision.py" plan-effort <<<"$open_json")"; then
   PLAN_EFFORT="$(sed -n 1p <<<"$decided")"
@@ -321,7 +390,8 @@ else
   if [ -n "$open_issues" ] && ! grep -qv '^\[審查\]' <<<"$open_issues"; then PLAN_EFFORT="medium"; fi
 fi
 rc=0
-run_claude plan "$PLAN_MODEL" "$PLAN_EFFORT" 60m "$HERE/plan-prompt.md" "$LOGDIR/$NAME-$TS.plan.json" || rc=$?
+apply_choice plan claude "$PLAN_MODEL" "$PLAN_EFFORT"
+run_stage plan plan 60m "$HERE/plan-prompt.md" "$LOGDIR/$NAME-$TS.plan.json" || rc=$?
 plan_out="$(result_of "$LOGDIR/$NAME-$TS.plan.json")"
 RUN_NOTES="$(sed -n '/^NOTES:/,/^\(DIFFICULTY\|NO_CHANGE\):/p' <<<"$plan_out" | sed '1d;/^\(DIFFICULTY\|NO_CHANGE\):/d' || true)"
 DIFFICULTY="$(sed -n 's/^DIFFICULTY: *//p' <<<"$plan_out" | head -1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)"
@@ -343,12 +413,19 @@ if ! pick_roles "$DIFFICULTY" "$CODER_CHOICE"; then
 fi
 rm -f "$STREAK_FILE" # the planner found work: the streak starts over
 PLAN="$(sed '0,/^PLAN:/d' <<<"$plan_out" || true)"
+apply_choice exec "${CODER[@]}" # a pinned coder overrides the planner's CODER: pick; the default tester stays the other family
+if [ "${PICK[exec]%% *}" != "${CODER[0]}" ]; then pick_roles "$DIFFICULTY" "${PICK[exec]%% *}"; fi
+read -ra CODER <<<"${PICK[exec]}"
+apply_choice tester "${TESTER[@]}"
+read -ra TESTER <<<"${PICK[tester]}"
 
 # 2. execute
 rc=0
-run_agent "${CODER[0]}" exec "${CODER[1]}" "${CODER[2]}" 2h "$HERE/execute-prompt.md" "$LOGDIR/$NAME-$TS.exec.json" || rc=$?
+run_stage exec exec 2h "$HERE/execute-prompt.md" "$LOGDIR/$NAME-$TS.exec.json" || rc=$?
+read -ra CODER <<<"${PICK[exec]}" # the default, when the pinned coder could not start
 result="$(result_of "$LOGDIR/$NAME-$TS.exec.json")"
-export MODELS="規劃 $PLAN_MODEL/$PLAN_EFFORT → 實作 $(label "${CODER[@]}") → 測試 $(label "${TESTER[@]}")（難度 $DIFFICULTY）"
+MODELS_BASE="規劃 $(label ${PICK[plan]}) → 實作 $(label "${CODER[@]}") → 測試 $(label "${TESTER[@]}")（難度 $DIFFICULTY）"
+export MODELS="$MODELS_BASE$STAGE_NOTES"
 if grep -q '^NO_CHANGE:' <<<"$result"; then # its verdict wins over a commit it left behind (2026-12-05: one became PR #13)
   summary no_change "" "$(sed -n 's/^NO_CHANGE: *//p' <<<"$result" | head -1) · $MODELS"
   exit 0
@@ -394,7 +471,7 @@ keep_tester_tests() { # one commit with the tester's edits to test files; everyt
 }
 run_tester() { # <round>
   local rc=0 out
-  run_agent "${TESTER[0]}" tester "${TESTER[1]}" "${TESTER[2]}" 30m "$HERE/test-prompt.md" "$LOGDIR/$NAME-$TS.tester$1.json" || rc=$?
+  run_stage tester tester 30m "$HERE/test-prompt.md" "$LOGDIR/$NAME-$TS.tester$1.json" || rc=$?
   out="$(result_of "$LOGDIR/$NAME-$TS.tester$1.json" | grep -m1 -E '^(TESTED|BUG):' || true)"
   TESTER_REPORT="${out:-測試者沒有完成（rc=$rc）}"
   keep_tester_tests
@@ -440,7 +517,9 @@ fi
 # 2b. docs — CHANGELOG + Traditional Chinese manuals, humanized. Docs-only: a commit touching anything else is dropped.
 export HUMANIZER="$(cat "$HUMANIZER_MD" 2>/dev/null || echo '(humanizer guidelines not found — write plainly and specifically)')"
 before_docs="$(git rev-parse HEAD)"
-run_claude docs "$EXEC_MODEL" "$EXEC_EFFORT" 30m "$HERE/docs-prompt.md" "$LOGDIR/$NAME-$TS.docs.json" || true
+apply_choice docs claude "$EXEC_MODEL" "$EXEC_EFFORT"
+run_stage docs docs 30m "$HERE/docs-prompt.md" "$LOGDIR/$NAME-$TS.docs.json" || true
+if [ "${PICK[docs]%% *}" = agy ]; then commit_leftovers "docs: update the changelog and manuals"; fi
 if git -c core.quotepath=false diff --name-only "$before_docs..HEAD" | grep -qv '\.md$'; then
   echo "== docs step touched non-markdown files; dropping its commits"
   git reset --hard --quiet "$before_docs"
@@ -450,13 +529,16 @@ readme_translations() { ls README[_.][a-z][a-z].md README[_.][a-z][a-z]-*.md 2>/
 export README_TRANSLATIONS="$(readme_translations)"
 if [ -n "$README_TRANSLATIONS" ] && ! git diff --quiet "origin/$BASE...HEAD" -- README.md; then
   before_tr="$(git rev-parse HEAD)"
-  run_claude translate "$TRANSLATE_MODEL" "$TRANSLATE_EFFORT" 20m "$HERE/translate-prompt.md" "$LOGDIR/$NAME-$TS.translate.json" || true
+  apply_choice translate claude "$TRANSLATE_MODEL" "$TRANSLATE_EFFORT"
+  run_stage translate translate 20m "$HERE/translate-prompt.md" "$LOGDIR/$NAME-$TS.translate.json" || true
+  if [ "${PICK[translate]%% *}" = agy ]; then commit_leftovers "docs: sync the README translations"; fi
   if git -c core.quotepath=false diff --name-only "$before_tr..HEAD" | grep -qvE '^README[_.][^/]*\.md$'; then
     echo "== translate step touched other files; dropping its commits"
     git reset --hard --quiet "$before_tr"
   fi
 fi
 git reset --hard --quiet HEAD && git clean -fdq # test exactly what the PR contains (keeps ignored copies/links)
+MODELS="$MODELS_BASE$STAGE_NOTES" # with what the tester, docs and translate settings changed
 
 # 3. independent check: never trust the agent's own "tests pass"
 TESTLOG="$LOGDIR/$NAME-$TS.tests.txt"
@@ -555,7 +637,9 @@ ai_review() { # sets REVIEW_VERDICT (APPROVE|BLOCK) and REVIEW_TEXT
     REVIEW_EFFORT="$(sed -n 1p <<<"$decided")"
     echo "== review effort $REVIEW_EFFORT: $(sed -n 2p <<<"$decided")"
   fi
-  run_claude review "$REVIEW_MODEL" "$REVIEW_EFFORT" 30m "$HERE/review-prompt.md" "$LOGDIR/$NAME-$TS.review.json" || rc=$?
+  apply_choice review claude "$REVIEW_MODEL" "$REVIEW_EFFORT"
+  run_stage review review 30m "$HERE/review-prompt.md" "$LOGDIR/$NAME-$TS.review.json" || rc=$?
+  read -r _ REVIEW_MODEL REVIEW_EFFORT <<<"${PICK[review]}" # the comment names the model that reviewed
   out="$(result_of "$LOGDIR/$NAME-$TS.review.json")"
   REVIEW_VERDICT="$(sed -n 's/^VERDICT: *//p' <<<"$out" | head -1 | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' || true)"
   REVIEW_TEXT="$(sed '0,/^VERDICT:/d' <<<"$out" | head -8 || true)"
