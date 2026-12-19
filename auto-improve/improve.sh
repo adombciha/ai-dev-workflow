@@ -27,6 +27,8 @@ REVIEW_MODEL="claude-opus-5-5"; REVIEW_EFFORT="high" # adversarial AI review bef
 COORD_MODEL="claude-opus-5-5"; COORD_EFFORT="high" # product lead: steers direction via issues after every PR
 TRANSLATE_MODEL="claude-haiku-5-5"; TRANSLATE_EFFORT="medium" # syncs README_<lang>.md from README.md (user, 2026-12-05)
 MAX_OPEN_COORD_ISSUES=5 # the coordinator may open new issues only while fewer [協調者] issues are open
+IDEAS_EVERY_RUNS=20 # feature brainstorm + issue consolidation every N model-using runs per repo (owner, 2026-12-20)
+MAX_WAITING_IDEAS=2 # no new brainstorm while this many [協調者][構想] issues still wait for the owner's 「核准」
 HUMANIZER_MD="$(ls "$HOME"/.claude/plugins/cache/humanizer/humanizer/*/SKILL.md 2>/dev/null | sort -V | tail -1 || true)"
 CONVERGE_AFTER=3 # planner NO_CHANGE answers in a row (each probing other modules) that mean "converged" (user, 2026-12-06)
 MAX_RUNS_PER_DAY=9 # per repo (user, 2026-12-06: repos no longer share the cap); only runs that reach a model count
@@ -299,7 +301,7 @@ if [ "$rc" -ne 0 ]; then
 fi
 export REPO BRANCH BASE TEST_CMD IN_PROGRESS REPO_NOTES DIFFICULTY="" PLAN=""
 # standing rules: read in full by every stage, unlike the notebook (only its last 150 lines reach the planner)
-RULES="$(cat "$HERE/notes/$NAME.rules.md" 2>/dev/null || true)"
+RULES="$(cat "$HERE/notes/_owner.rules.md" "$HERE/notes/$NAME.rules.md" 2>/dev/null || true)"
 export RULES="${RULES:-(none yet)}"
 
 READ_TOOLS=("Read" "Glob" "Grep" "TodoWrite" "mcp__codebase-memory-mcp"
@@ -405,25 +407,75 @@ commit_leftovers() { # <message> — agy may leave edits uncommitted; commit the
   if git diff --cached --quiet; then return 0; fi
   git commit -q -m "$1" || { git add -A && git commit -q -m "$1"; } || echo "== commit of leftover edits failed"
 }
+ideas_waiting() { # open [協調者][構想] issues the repo owner has not approved, as "#12 #15"; fails if GitHub cannot be read
+  local owner
+  owner="$(gh repo view --json owner -q .owner.login)" || return 1
+  # approved = the repo owner commented a message starting with 核准 (so 不核准 does not count)
+  OWNER_LOGIN="$owner" gh issue list --state open --limit 50 --search "構想 in:title" --json number,title,comments --jq '
+    [.[] | select(.title | startswith("[協調者][構想]"))
+         | select([.comments[] | select(.author.login == $ENV.OWNER_LOGIN and (.body | ltrimstr(" ") | ltrimstr("\n") | startswith("核准")))] | length == 0)
+         | "#\(.number)"] | join(" ")'
+}
+open_ideas() { # Gemini Decision picks from the coordinator's IDEAS_JSON; each pick becomes an issue the owner approves or not
+  local reply cands picked n title body
+  reply="$(result_of "$LOGDIR/$NAME-$TS.coord.json")"
+  cands="$(sed -n 's/^IDEAS_JSON: *//p' <<<"$reply" | tail -1)"
+  if [ -z "$cands" ] || [ "$cands" = "[]" ]; then echo "== ideas: the coordinator proposed none"; return 0; fi
+  if ! picked="$(python3 -I "${DECISION_PY:-$HERE/decision.py}" pick-ideas <<<"$cands")"; then
+    echo "== ideas: Gemini Decision unavailable, none opened"; return 0
+  fi
+  echo "== ideas picked: $(sed -n 1p <<<"$picked") ($(sed -n 2p <<<"$picked"))"
+  for n in $(sed -n 1p <<<"$picked"); do
+    [ "$n" != none ] || continue
+    title="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])[int(sys.argv[2])]["title"])' "$cands" "$n")" || continue
+    body="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])[int(sys.argv[2])].get("body") or "")' "$cands" "$n")" || continue
+    body="$body
+
+---
+AI 先想了幾個構想，Gemini Decision 從中選出這一個（$(sed -n 2p <<<"$picked")）。
+這是 AI 提的構想，維護者在這裡留言「核准」之後 pipeline 才會開始做；不要的話直接關掉這個 issue。"
+    if [ "${DRY_RUN:-0}" = 1 ]; then echo "== ideas (dry run) would open: $title"; continue; fi
+    "$GH_POST" issue create --title "[協調者][構想] $title" --body "$body" || echo "== ideas: posting '$title' failed"
+  done
+}
 coordinate() { # <status> <pr_url> <title> — product-direction pass: corrections + next ideas as issues
-  local rc=0 open_coord stamp="$STATE/$NAME.coordinated-on"
+  local rc=0 open_coord ideas_count waiting stamp="$STATE/$NAME.coordinated-on" health="$STATE/$NAME.health-on" cap="$MAX_OPEN_COORD_ISSUES"
   if [ "${DRY_RUN:-0}" != 1 ] && [ "$(cat "$stamp" 2>/dev/null)" = "$(date +%F)" ]; then
     COORD_NOTES="DIRECTION: (今天已經跑過協調者，省 token：每個 repo 每天一次)"; return 0
   fi
   if [ "${DRY_RUN:-0}" != 1 ]; then date +%F >"$stamp"; fi
+  # health check: once a week per repository (owner 2026-12-19: the pipeline should find structural problems itself)
+  HEALTH_CHECK=""
+  if [ ! -e "$health" ] || [ -n "$(find "$health" -mtime +6 2>/dev/null)" ]; then
+    HEALTH_CHECK="$(cat "$HERE/health-check.md")"; cap=$((cap + 2))
+    if [ "${DRY_RUN:-0}" != 1 ]; then date +%F >"$health"; fi
+  fi
+  export HEALTH_CHECK
+  # issue consolidation + feature brainstorm every IDEAS_EVERY_RUNS runs (owner 2026-12-20: Gemini Decision picks, the owner approves)
+  IDEAS="" ideas_count="$STATE/$NAME.runs-since-ideas"
+  if [ "$(cat "$ideas_count" 2>/dev/null || echo 0)" -ge "$IDEAS_EVERY_RUNS" ] && waiting="$(ideas_waiting)" \
+    && [ "$(wc -w <<<"$waiting")" -lt "$MAX_WAITING_IDEAS" ]; then
+    IDEAS="$(cat "$HERE/ideas.md")"
+    if [ "${DRY_RUN:-0}" != 1 ]; then echo 0 >"$ideas_count"; fi
+  fi
+  export IDEAS
   export PR_STATUS="$1" PR_URL="${2:-(no PR)}" PR_TITLE="${3:-}"
   open_coord="$(gh issue list --state open --search "協調者 in:title" --json number -q length 2>/dev/null || echo "$MAX_OPEN_COORD_ISSUES")"
-  if [ "$open_coord" -lt "$MAX_OPEN_COORD_ISSUES" ]; then COORD_CAN_OPEN=yes; else COORD_CAN_OPEN=no; fi
+  if [ "$open_coord" -lt "$cap" ]; then COORD_CAN_OPEN=yes; else COORD_CAN_OPEN=no; fi
   export COORD_CAN_OPEN REVIEW_VERDICT REVIEW_TEXT
   apply_choice coord claude "$COORD_MODEL" "$COORD_EFFORT"
   run_stage coord coord 30m "$HERE/coordinator-prompt.md" "$LOGDIR/$NAME-$TS.coord.json" || rc=$?
   if [ "${PICK[coord]%% *}" = agy ]; then python3 -I "$HERE/coord_actions.py" "$LOGDIR/$NAME-$TS.coord.json" || true; fi
-  COORD_NOTES="$(result_of "$LOGDIR/$NAME-$TS.coord.json" | sed -n '/^DIRECTION:/,$p' || true)"
+  if [ -n "$IDEAS" ]; then open_ideas; fi
+  COORD_NOTES="$(result_of "$LOGDIR/$NAME-$TS.coord.json" | sed -n '/^DIRECTION:/,$p' | grep -v '^IDEAS_JSON:' || true)"
   [ -n "$COORD_NOTES" ] || COORD_NOTES="DIRECTION: (協調者沒有完成，rc=$rc)"
 }
 
 # 1. plan — from here on the run uses model quota, so it counts toward MAX_RUNS_PER_DAY
-if [ "${DRY_RUN:-0}" != 1 ]; then echo $(($(cat "$RUNS_FILE" 2>/dev/null || echo 0) + 1)) >"$RUNS_FILE"; fi
+if [ "${DRY_RUN:-0}" != 1 ]; then
+  echo $(($(cat "$RUNS_FILE" 2>/dev/null || echo 0) + 1)) >"$RUNS_FILE"
+  echo $(($(cat "$STATE/$NAME.runs-since-ideas" 2>/dev/null || echo 0) + 1)) >"$STATE/$NAME.runs-since-ideas"
+fi
 NOTES="$(tail -n 150 "$HERE/notes/$NAME.md" 2>/dev/null || true)"
 [ -n "$NOTES" ] || NOTES="(empty — no earlier runs recorded yet)"
 export NOTES
@@ -439,6 +491,9 @@ else
   open_issues="$(python3 -c 'import json,sys; print("\n".join(i["title"] for i in json.load(sys.stdin)))' <<<"$open_json" 2>/dev/null || true)"
   if [ -n "$open_issues" ] && ! grep -qv '^\[審查\]' <<<"$open_issues"; then PLAN_EFFORT="medium"; fi
 fi
+# feature ideas wait for the owner's 「核准」; if GitHub cannot be read, skip all of them (fail closed)
+IDEAS_WAITING="$(ideas_waiting)" || IDEAS_WAITING="every issue whose title starts with [協調者][構想]"
+export IDEAS_WAITING="${IDEAS_WAITING:-none}"
 rc=0
 apply_choice plan claude "$PLAN_MODEL" "$PLAN_EFFORT"
 run_stage plan plan 60m "$HERE/plan-prompt.md" "$LOGDIR/$NAME-$TS.plan.json" || rc=$?

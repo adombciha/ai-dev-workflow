@@ -17,12 +17,19 @@ $NOTES
 2. Look at the recent direction: `gh pr list --state all --limit 15 --json number,title,state,headRefName,mergedAt` (PRs whose branch starts with `auto/` are automatic), and the PR above.
 3. Correct: if recent automatic work drifts from the purpose — trivia, test-only churn, polishing instead of the roadmap, ignoring maintainer issues, a design heading the wrong way — say so concretely, as a comment on the PR above or as a new issue.
 4. Ideate: propose the next concrete steps that move the product toward its purpose, as issues. Each must be small enough for one or two PRs and include background, the behavior wanted, acceptance criteria that tests can check, and prerequisites (which plan tasks or issues must be done first).
-5. Tidy: close issues whose title starts with `[協調者]` once they are done or obsolete, with a one-line reason. Never close or edit issues the maintainer wrote.
+5. Tidy: close issues whose title starts with `[協調者]` once they are done or obsolete, with a one-line reason. Never close or edit issues the maintainer wrote. Leave `[協調者][構想]` issues open for the maintainer to approve; close one only when the maintainer rejected it in a comment.
+
+## Maintainer decisions (settled; apply them, do not reopen them)
+$RULES
+
+$HEALTH_CHECK
+
+$IDEAS
 
 ## Limits
 - You may open new issues now: $COORD_CAN_OPEN. If yes, open at most 2, with titles starting with `[協調者]`, written in Traditional Chinese (繁體中文). If no, only comment and tidy.
 - Search existing issues first (`gh issue list --state all --limit 50`); never duplicate an open issue or a plan task.
-- Never propose new dependencies, CI changes, secrets, or tuning numeric parameters/strategy to improve a metric.
+- Never propose new dependencies (except the type checker the health check allows), CI changes, secrets, or tuning numeric parameters/strategy to improve a metric.
 - In issues and comments write home-directory paths as `~/...`, never `/home/<user>/...`: they are public.
 - Write to GitHub only with `$GH_POST` and the same arguments `gh` takes (e.g. `$GH_POST issue create --title "..." --body "..."`); plain `gh` may only read. Pass text with `--body`, not `--body-file`. If it refuses a post for personal data, remove that data and retry once, or drop the post.
 

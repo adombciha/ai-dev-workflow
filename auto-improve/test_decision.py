@@ -83,4 +83,27 @@ except ValueError:
     pass
 os.environ.pop("DECISION_MODEL")
 d.THRESHOLDS["decision-2"] = {}
+
+# pick-ideas: best first, at most 2, floor 0.5, flagged candidates never sent
+def scored_post(ps):
+    def post(body: dict) -> dict:
+        sent.append(body)
+        return {f"idea_{k}": {"noul": p} for k, p in enumerate(ps)}
+
+    return post
+
+
+ideas = [{"title": f"t{n}", "body": "b"} for n in range(4)]
+d._post = scored_post([0.6, 0.3, 0.9, 0.7])
+picked, reason = d.pick_ideas(ideas)
+assert picked == "2 3" and reason.startswith("Decision 1: #2 p=0.90")
+d._post = scored_post([0.2, 0.4])
+assert d.pick_ideas(ideas[:2])[0] == "none"
+assert d.pick_ideas([]) == ("none", "no candidates")
+sent.clear()
+d._post = scored_post([0.9])
+flagged = [{"title": "x", "body": "mail jane.doe@corp-mail.net"}, {"title": "ok", "body": "b"}]
+assert d.pick_ideas(flagged)[0] == "1"  # index into the original list, not the sent one
+assert "jane.doe" not in sent[-1]["input"] and "Idea 1" not in sent[-1]["input"]
+assert "Maintainer decisions" in sent[-1]["input"]
 print("decision: all checks passed")
