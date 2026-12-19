@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cheap closed-set decisions for improve.sh via Gemini Decision 1 (Decisions API).
+"""Cheap closed-set decisions for improve.sh via Gemini Decision 1 or 2 (Decisions API).
 
 plan-effort: read `gh issue list --json title,body` from stdin and print `medium` when
 every open issue already states its cause and fix, else `high`, plus a reason line.
@@ -7,12 +7,18 @@ review-effort: read `git diff base...HEAD` from stdin and print `medium` for doc
 or clearly low-risk diffs, else `high`, plus a reason line.
 privacy: read text about to be posted on a public repo and print `blocked` when a local
 scan (emails, home path, ~/keys/privacy-patterns.txt) or Decision 1 finds personal data,
-else `ok`, plus a reason line that never repeats the matched text.
+else `ok`, plus a reason line that never repeats the matched text. Always Decision 1.
+task-effort: read a run's plan from stdin and print `medium` when it is a small,
+well-defined change, else `high` (the per-stage settings page's "auto" effort). A plan the
+local scan flags is never sent: `high`.
+DECISION_MODEL=decision-1|decision-2 picks the model (default decision-1); a model without
+calibrated thresholds in THRESHOLDS exits 3, so improve.sh keeps the stage's default.
 Exit 3 when Decision 1 is unavailable (no key file, API error): improve.sh then keeps
 its own rule. The key is read from ~/keys/gemini-decision.env and never printed.
 """
 
 import json
+import os
 import re
 import sys
 import urllib.error
@@ -30,14 +36,39 @@ SPECIFIED = (
 )
 
 
-def ask(input_text: str, questions: dict) -> dict:
+MODELS = {"decision-1": "gemini-decision-1", "decision-2": "gemini-decision-2"}
+
+
+def _version() -> str:
+    name = os.environ.get("DECISION_MODEL") or "decision-1"
+    if name not in MODELS:
+        raise ValueError(f"unknown DECISION_MODEL {name[:20]}")
+    return name
+
+
+def _label(name: str) -> str:
+    return "Decision " + name.rsplit("-", 1)[-1]
+
+
+def threshold(question: str, name: str) -> float:
+    """KeyError when this model has no calibrated threshold (main() turns it into exit 3)."""
+    return THRESHOLDS[name][question]
+
+
+def calibrated(name: str) -> bool:
+    return set(THRESHOLDS.get(name, {})) >= {"specified", "low_risk", "personal", "small_task"}
+
+
+def ask(input_text: str, questions: dict, name: str | None = None) -> dict:
+    model = MODELS[name or _version()]
+    return _post({"model": model, "input": input_text, "questions": questions})
+
+
+def _post(payload: dict) -> dict:
     key = KEY_FILE.read_text(encoding="utf-8").strip()
-    body = json.dumps(
-        {"model": "gemini-decision-1", "input": input_text, "questions": questions}
-    ).encode()
     request = urllib.request.Request(
         URL,
-        data=body,
+        data=json.dumps(payload).encode(),
         method="POST",
         headers={"Content-Type": "application/json", "x-goog-api-key": key},
     )
@@ -63,11 +94,13 @@ def plan_effort(issues: list) -> tuple[str, str]:
         }
         for n in range(len(others))
     }
-    answers = ask(text, questions)
+    name = _version()
+    minimum = threshold("specified", name)
+    answers = ask(text, questions, name)
     probs = [float(answers[f"issue_{n}"]["noul"]) for n in range(len(others))]
     lowest = min(range(len(others)), key=probs.__getitem__)
-    reason = f"Decision 1: lowest p(specified)={probs[lowest]:.2f} for '{others[lowest]['title'][:60]}'"
-    return ("medium" if probs[lowest] >= MIN_YES else "high"), reason
+    reason = f"{_label(name)}: lowest p(specified)={probs[lowest]:.2f} for '{others[lowest]['title'][:60]}'"
+    return ("medium" if probs[lowest] >= minimum else "high"), reason
 
 
 LOW_RISK = (
@@ -98,12 +131,14 @@ def review_effort(diff: str) -> tuple[str, str]:
         return "high", "empty diff"
     if all(_is_docs_or_tests(p) for p in paths):
         return "medium", f"only docs/tests changed ({len(paths)} files)"
+    name = _version()
+    minimum = threshold("low_risk", name)
     answers = ask(
-        diff[:MAX_DIFF_CHARS], {"low_risk": {"type": "noul", "instructions": LOW_RISK}}
+        diff[:MAX_DIFF_CHARS], {"low_risk": {"type": "noul", "instructions": LOW_RISK}}, name
     )
     p = float(answers["low_risk"]["noul"])
-    effort = "medium" if p >= MIN_LOW_RISK else "high"
-    return effort, f"Decision 1: p(low risk)={p:.2f} over {len(paths)} files"
+    effort = "medium" if p >= minimum else "high"
+    return effort, f"{_label(name)}: p(low risk)={p:.2f} over {len(paths)} files"
 
 
 PERSONAL = (
@@ -157,7 +192,9 @@ def privacy(text: str) -> tuple[str, str]:
     if not text.strip():
         return "ok", "empty text"
     answers = ask(
-        text[:MAX_DIFF_CHARS], {"personal": {"type": "noul", "instructions": PERSONAL}}
+        text[:MAX_DIFF_CHARS],
+        {"personal": {"type": "noul", "instructions": PERSONAL}},
+        "decision-1",  # not switchable: Decision 2 caught 7 of 16 made-up leaks at 0.3 (2026-12-18)
     )
     p = float(answers["personal"]["noul"])
     return (
@@ -165,9 +202,43 @@ def privacy(text: str) -> tuple[str, str]:
     ), f"Decision 1: p(personal data)={p:.2f}"
 
 
+SMALL_TASK = (
+    "Is this a small, well-defined change confined to one area, that an engineer "
+    "could finish without design decisions?"
+)
+MIN_SMALL_TASK = 0.8  # until calibrated (plan Task 6), as strict as MIN_YES
+MAX_PLAN_CHARS = 20_000
+THRESHOLDS = {
+    "decision-1": {
+        "specified": MIN_YES,
+        "low_risk": MIN_LOW_RISK,
+        "personal": MIN_PERSONAL,
+        "small_task": MIN_SMALL_TASK,
+    },
+    "decision-2": {},  # calibrate first: its scores run far lower than Decision 1's
+}
+
+
+def task_effort(plan: str) -> tuple[str, str]:
+    """`medium` for a small, well-defined plan, else `high`; a plan the local scan flags stays here."""
+    hits = _local_hits(plan)
+    if hits:
+        return "high", f"本機掃描命中（{', '.join(hits)}），未送出"
+    if not plan.strip():
+        return "high", "empty plan"
+    name = _version()
+    minimum = threshold("small_task", name)
+    answers = ask(
+        plan[:MAX_PLAN_CHARS], {"small": {"type": "noul", "instructions": SMALL_TASK}}, name
+    )
+    p = float(answers["small"]["noul"])
+    return ("medium" if p >= minimum else "high"), f"{_label(name)}: p(small task)={p:.2f}"
+
+
 COMMANDS = {
     "plan-effort": lambda: plan_effort(json.load(sys.stdin)),  # gh issue list JSON
     "review-effort": lambda: review_effort(sys.stdin.read()),  # git diff base...HEAD
+    "task-effort": lambda: task_effort(sys.stdin.read()),  # the run's PLAN
     "privacy": lambda: privacy(
         sys.stdin.read()
     ),  # text about to be posted on a public repo
@@ -177,14 +248,14 @@ COMMANDS = {
 def main() -> int:
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
         print(
-            "usage: decision.py plan-effort|review-effort|privacy < input",
+            "usage: decision.py plan-effort|review-effort|task-effort|privacy < input",
             file=sys.stderr,
         )
         return 64
     try:
         answer, reason = COMMANDS[sys.argv[1]]()
     except (OSError, urllib.error.URLError, KeyError, ValueError, TypeError) as exc:
-        print(f"Decision 1 unavailable ({type(exc).__name__})", file=sys.stderr)
+        print(f"Decision unavailable ({type(exc).__name__})", file=sys.stderr)
         return 3
     print(answer)
     print(reason)

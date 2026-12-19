@@ -34,3 +34,53 @@ assert d.review_effort("")[0] == "high"
 assert d.plan_effort([])[0] == "high"
 assert d.plan_effort([{"title": "[審查] x", "body": ""}])[0] == "medium"
 print("test_decision OK")
+
+# Decision 1/2 choice, per-model thresholds, task-effort (offline: _post is replaced, no key is read)
+import os
+
+sent = []
+
+
+def fake_post(p):
+    def post(body: dict) -> dict:
+        sent.append(body)
+        return {name: {"noul": p} for name in body["questions"]}
+
+    return post
+
+
+d._post = fake_post(0.9)
+os.environ.pop("DECISION_MODEL", None)
+assert d.task_effort("Rename one helper in utils.py and update its two callers.")[0] == "medium"
+assert sent[-1]["model"] == "gemini-decision-1"
+d._post = fake_post(0.5)
+effort, reason = d.task_effort("Redesign the scheduler.")
+assert effort == "high" and reason.startswith("Decision 1:")
+sent.clear()
+assert d.task_effort("mail jane.doe@corp-mail.net the result") == (
+    "high",
+    "本機掃描命中（email address），未送出",
+)
+assert not sent  # a local hit never reaches Google
+assert d.calibrated("decision-1") and not d.calibrated("decision-2")
+os.environ["DECISION_MODEL"] = "decision-2"
+try:
+    d.task_effort("Rename one helper.")
+    raise AssertionError("uncalibrated Decision 2 must not answer")
+except KeyError:
+    pass
+d.THRESHOLDS["decision-2"] = dict(d.THRESHOLDS["decision-1"])  # pretend calibrated
+d._post = fake_post(0.95)
+effort, reason = d.task_effort("Rename one helper.")
+assert sent[-1]["model"] == "gemini-decision-2" and reason.startswith("Decision 2:")
+assert d.privacy("plain text")[1].startswith("Decision 1:")  # privacy always stays on Decision 1
+assert sent[-1]["model"] == "gemini-decision-1"
+os.environ["DECISION_MODEL"] = "decision-9"
+try:
+    d.task_effort("Rename one helper.")
+    raise AssertionError("unknown Decision model must fail")
+except ValueError:
+    pass
+os.environ.pop("DECISION_MODEL")
+d.THRESHOLDS["decision-2"] = {}
+print("decision: all checks passed")
