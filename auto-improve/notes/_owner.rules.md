@@ -1,0 +1,6 @@
+- Maintainer decisions (2026-12-19) that apply to every repository:
+- Keep tests in `tests/` and code in a package folder grouped by function; no flat root with dozens of modules.
+- Do not grow a source file past 800 lines; splitting the existing large files is planned through issues, one file per PR, behaviour unchanged.
+- Tool working files (`.impeccable/`, `docs/superpowers/`, `egm_lite_*`) are never committed; they stay local and ignored.
+- When modules move, update imports and `mock.patch` targets in the same change; never leave re-export shims (a patch on a shim silently misses the real code).
+- Do not rewrite in another language for speed: the time goes to network, model and CLI calls; vectorise hot loops with numpy instead.

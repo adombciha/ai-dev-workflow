@@ -11,6 +11,9 @@ else `ok`, plus a reason line that never repeats the matched text. Always Decisi
 task-effort: read a run's plan from stdin and print `medium` when it is a small,
 well-defined change, else `high` (the per-stage settings page's "auto" effort). A plan the
 local scan flags is never sent: `high`.
+pick-ideas: read the coordinator's candidate features (JSON list of {title, body}) from
+stdin and print the indices of up to 2 the maintainer most likely wants (or `none`), plus
+a reason line with each candidate's probability. Candidates the local scan flags are never sent.
 DECISION_MODEL=decision-1|decision-2 picks the model (default decision-1); a model without
 calibrated thresholds in THRESHOLDS exits 3, so improve.sh keeps the stage's default.
 Exit 3 when Decision 1 is unavailable (no key file, API error): improve.sh then keeps
@@ -235,7 +238,45 @@ def task_effort(plan: str) -> tuple[str, str]:
     return ("medium" if p >= minimum else "high"), f"{_label(name)}: p(small task)={p:.2f}"
 
 
+IDEA_WANTED = (
+    "Would this maintainer want this feature built, given their recorded decisions above? "
+    "It should serve the product's users, fit the product's scope, and not repeat or "
+    "contradict anything the maintainer has settled."
+)
+MAX_IDEAS_PICKED = 2
+MIN_IDEA_P = 0.5  # ranking floor, not calibrated: the maintainer still approves each pick
+OWNER_RULES = Path(__file__).parent / "notes" / "_owner.rules.md"
+
+
+def pick_ideas(ideas: list) -> tuple[str, str]:
+    """Indices of up to MAX_IDEAS_PICKED candidates, best first; `none` when nothing qualifies."""
+    safe = [
+        (n, i) for n, i in enumerate(ideas)
+        if not _local_hits(f"{i['title']}\n{i.get('body') or ''}")
+    ]
+    if not safe:
+        return "none", ("no candidate passed the local scan" if ideas else "no candidates")
+    rules = OWNER_RULES.read_text(encoding="utf-8") if OWNER_RULES.exists() else "(none)"
+    text = f"Maintainer decisions:\n{rules}\n\n" + "\n\n".join(
+        f"### Idea {k}: {i['title']}\n{(i.get('body') or '')[:MAX_BODY_CHARS]}"
+        for k, (_, i) in enumerate(safe)
+    )
+    questions = {
+        f"idea_{k}": {"type": "noul", "instructions": f"About Idea {k} only. {IDEA_WANTED}"}
+        for k in range(len(safe))
+    }
+    name = _version()
+    answers = ask(text, questions, name)
+    scored = sorted(
+        ((float(answers[f"idea_{k}"]["noul"]), n) for k, (n, _) in enumerate(safe)), reverse=True
+    )
+    picked = [str(n) for p, n in scored if p >= MIN_IDEA_P][:MAX_IDEAS_PICKED]
+    reason = f"{_label(name)}: " + ", ".join(f"#{n} p={p:.2f}" for p, n in scored)
+    return (" ".join(picked) or "none"), reason
+
+
 COMMANDS = {
+    "pick-ideas": lambda: pick_ideas(json.load(sys.stdin)),  # the coordinator's IDEAS_JSON
     "plan-effort": lambda: plan_effort(json.load(sys.stdin)),  # gh issue list JSON
     "review-effort": lambda: review_effort(sys.stdin.read()),  # git diff base...HEAD
     "task-effort": lambda: task_effort(sys.stdin.read()),  # the run's PLAN
@@ -248,7 +289,7 @@ COMMANDS = {
 def main() -> int:
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
         print(
-            "usage: decision.py plan-effort|review-effort|task-effort|privacy < input",
+            "usage: decision.py plan-effort|review-effort|task-effort|privacy|pick-ideas < input",
             file=sys.stderr,
         )
         return 64
