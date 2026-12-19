@@ -4,3 +4,4 @@ auto-improve/notes/*.md
 auto-improve/PAUSE
 __pycache__/
 .ruff_cache/
+auto-improve/stage-models.json
