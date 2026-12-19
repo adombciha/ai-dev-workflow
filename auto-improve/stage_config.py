@@ -1,4 +1,4 @@
-"""Per-stage model settings for improve.sh (owner, 2026-12-19; design: docs/superpowers/specs/2026-12-19-pipeline-stage-models-design.md).
+"""Per-stage model settings for improve.sh (owner, 2026-12-19).
 
   stage_config.py show                 current settings, the allow-list and warnings, as JSON (for the n8n page)
   stage_config.py set <base64 JSON>    validate against the allow-list, then write atomically; prints "ok" or exits 2

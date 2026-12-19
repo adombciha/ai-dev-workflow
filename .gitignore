@@ -5,3 +5,7 @@ auto-improve/PAUSE
 __pycache__/
 .ruff_cache/
 auto-improve/stage-models.json
+
+# Working files of the planning tools; kept locally, not part of the project
+docs/superpowers/
+.impeccable/
