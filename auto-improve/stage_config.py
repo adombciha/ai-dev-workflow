@@ -32,6 +32,10 @@ CLAUDE_MODELS = {m: CLAUDE_EFFORTS for m in ("claude-haiku-5-5", "claude-sonnet-
 AGY_MODELS = {m: ["low", "medium", "high", "auto"] for m in ("gemini-helium", "gemini-4-hydrogen", "gemini-4-neon")}
 # AI review gates auto-merge: Opus or Neon only (owner, 2026-12-19: 「只有opus/neon」「sonnent太弱」).
 REVIEW_MODELS = {"claude": {"claude-opus-5-5": ["medium", "high", "auto"]}, "agy": {"gemini-4-neon": ["high"]}}
+# Opus xhigh only in the stages that run once per round (owner, 2026-12-20: 「只開放規劃或審查」); never for
+# exec, tester, docs, translate or coord, and never for agy. "auto" still picks only medium or high.
+XHIGH_STAGES = ("plan", "review")
+XHIGH_MODEL = "claude-opus-5-5"
 DECISIONS = ("decision-1", "decision-2")
 FIELDS = {"backend", "model", "effort", "decision"}
 MAX_PAYLOAD = 22000  # base64 characters (~16 KB of JSON)
@@ -63,9 +67,11 @@ def _decision_ready(name: str) -> bool:
 
 
 def _models(stage: str, backend: str) -> dict:
-    if stage == "review":
-        return REVIEW_MODELS[backend]
-    return CLAUDE_MODELS if backend == "claude" else AGY_MODELS
+    models = REVIEW_MODELS[backend] if stage == "review" else CLAUDE_MODELS if backend == "claude" else AGY_MODELS
+    if backend == "claude" and stage in XHIGH_STAGES:
+        efforts = models[XHIGH_MODEL]
+        models = {**models, XHIGH_MODEL: [*efforts[:-1], "xhigh", efforts[-1]]}  # before "auto"
+    return models
 
 
 def catalog() -> dict:
