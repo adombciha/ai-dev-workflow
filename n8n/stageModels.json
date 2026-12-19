@@ -1,0 +1,255 @@
+{
+  "id": "stageModels",
+  "name": "Pipeline 各階段模型設定",
+  "nodes": [
+    {
+      "id": "5f0c1a10-0000-4000-8000-000000000001",
+      "name": "GET /pipeline-models",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "pipeline-models",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "5f0c1a10-0000-4000-8000-0000000000a1"
+    },
+    {
+      "id": "5f0c1a10-0000-4000-8000-000000000002",
+      "name": "SSH stage-config show",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        300,
+        0
+      ],
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "stage-config show",
+        "cwd": "/"
+      },
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "sshWslAutoImpr01",
+          "name": "WSL 主機（auto-improve）"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "5f0c1a10-0000-4000-8000-000000000003",
+      "name": "產生設定頁",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst STYLE = \":root{color-scheme:light dark}body{margin:24px;font:14px/1.55 system-ui,sans-serif;max-width:900px}h1{font-size:18px;margin:0 0 4px}small{opacity:.7}table{border-collapse:collapse;margin:16px 0;width:100%}td,th{padding:6px 8px;border-bottom:1px solid #8884;text-align:left;vertical-align:top}select{width:100%}.warn{color:#b45309}button{font:inherit;padding:6px 16px}\";\nconst r = $input.first().json;\nconst esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst page = body => `<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><title>Pipeline 各階段模型</title><style>${STYLE}</style></head><body>${body}</body></html>`;\nlet data;\ntry { data = JSON.parse(r.stdout || ''); } catch (e) {\n  return [{json: {html: page(`<h1>讀不到設定</h1><pre>${esc((r.stderr || r.stdout || r.error || '').slice(0, 2000))}</pre>`)}}];\n}\nconst NAMES = {plan: '規劃', exec: '實作（含修正）', tester: '獨立測試', docs: '文件', translate: '翻譯', review: 'AI 審查', coord: '協調者'};\nconst DEFAULTS = {\n  plan: 'Opus high，Decision 1 可降到 medium', exec: '規劃者依難度選 Claude 或 Gemini', tester: '和實作不同家族',\n  docs: '跟實作同一個 Claude 模型', translate: 'Haiku medium', review: 'Opus high，Decision 1 可降到 medium', coord: 'Opus high',\n};\nconst FAMILY = {claude: 'Claude（Max 訂閱額度）', agy: 'Gemini（agy 額度）'};\nconst cat = data.catalog, cfg = (data.config && data.config.stages) || {};\nconst decisions = Object.entries(cat.decisions);\nfunction options(stage) {\n  const cur = cfg[stage];\n  const curVal = cur ? [cur.backend, cur.model, cur.effort, cur.decision].join('|') : 'default';\n  let out = `<option value=\"default\"${curVal === 'default' ? ' selected' : ''}>預設（${esc(DEFAULTS[stage])}）</option>`;\n  for (const backend of ['claude', 'agy']) {\n    const b = cat.stages[stage][backend];\n    out += `<optgroup label=\"${esc(FAMILY[backend])}${b.enabled ? '' : '：' + esc(b.why)}\">`;\n    for (const [model, efforts] of Object.entries(b.models)) {\n      for (const effort of efforts) {\n        const variants = effort === 'auto' ? decisions : [['-', {enabled: true, why: ''}]];\n        for (const [d, info] of variants) {\n          const val = [backend, model, effort, d].join('|');\n          const on = b.enabled && info.enabled;\n          const name = backend === 'agy' ? `${model}-${effort}` : `${model} / ${effort}`;\n          const label = effort === 'auto' ? `${name}（${d === 'decision-2' ? 'Decision 2' : 'Decision 1'} 決定思考程度）` : name;\n          out += `<option value=\"${esc(val)}\"${on ? '' : ' disabled'}${val === curVal ? ' selected' : ''}>${esc(label)}${on ? '' : '（' + esc(info.why || b.why) + '）'}</option>`;\n        }\n      }\n    }\n    out += '</optgroup>';\n  }\n  out += `<optgroup label=\"其他\"><option disabled>GPT（Codex）（${esc(cat.backends.gpt.why)}）</option>`\n    + `<option disabled>ollama：交給 multi-agents 挑本機模型（${esc(cat.backends.ollama.why)}）</option></optgroup>`;\n  return out;\n}\nconst rows = Object.keys(NAMES).map(s => `<tr><th>${NAMES[s]}</th><td><select name=\"${s}\">${options(s)}</select></td></tr>`).join('');\nconst warnings = (data.warnings || []).map(w => `<p class=\"warn\">⚠️ ${esc(w)}</p>`).join('')\n  + (data.same_family_warning ? '<p class=\"warn\">⚠️ 實作和獨立測試選了同一家族，測試就不再是另一家模型寫的。</p>' : '');\nreturn [{json: {html: page(`<h1>Pipeline 各階段模型</h1>\n<small>改動從下一輪開始生效（正在跑的那一輪不受影響）。指定的模型沒跑起來時，該階段會改用預設重跑一次，PR 頁尾會註明。</small>\n${warnings}\n<form method=\"post\" action=\"/webhook/pipeline-models\"><table>${rows}</table><button type=\"submit\">儲存</button></form>`)}}];\n"
+      }
+    },
+    {
+      "id": "5f0c1a10-0000-4000-8000-000000000004",
+      "name": "設定頁 HTML",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        900,
+        0
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.html }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "5f0c1a10-0000-4000-8000-000000000005",
+      "name": "POST /pipeline-models",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "pipeline-models",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "5f0c1a10-0000-4000-8000-0000000000a2"
+    },
+    {
+      "id": "5f0c1a10-0000-4000-8000-000000000006",
+      "name": "檢查來源並編碼",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        300
+      ],
+      "parameters": {
+        "jsCode": "\n// CSRF: only the settings page itself may post. Validation is in stage_config.py (allow-list), not here.\nconst item = $input.first().json;\nconst h = item.headers || {};\nconst OK = ['http://localhost:5678', 'http://127.0.0.1:5678'];\nconst origin = h.origin || '';\nconst referer = h.referer || '';\nif (!(OK.includes(origin) || (!origin && OK.some(o => referer.startsWith(o + '/'))))) {\n  throw new Error('拒絕：只接受從設定頁送出的表單');\n}\nconst body = item.body || {};\nconst stages = {};\nfor (const s of ['plan', 'exec', 'tester', 'docs', 'translate', 'review', 'coord']) {\n  const v = String(body[s] || 'default');\n  if (v === 'default') continue;\n  const [backend, model, effort, decision] = v.split('|');\n  stages[s] = {backend, model, effort, decision};\n}\nreturn [{json: {b64: Buffer.from(JSON.stringify({version: 1, stages})).toString('base64')}}];\n"
+      }
+    },
+    {
+      "id": "5f0c1a10-0000-4000-8000-000000000007",
+      "name": "SSH stage-config set",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        600,
+        300
+      ],
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "=stage-config set {{ $json.b64 }}",
+        "cwd": "/"
+      },
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "sshWslAutoImpr01",
+          "name": "WSL 主機（auto-improve）"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "5f0c1a10-0000-4000-8000-000000000008",
+      "name": "產生結果頁",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        300
+      ],
+      "parameters": {
+        "jsCode": "\nconst STYLE = \":root{color-scheme:light dark}body{margin:24px;font:14px/1.55 system-ui,sans-serif;max-width:900px}h1{font-size:18px;margin:0 0 4px}small{opacity:.7}table{border-collapse:collapse;margin:16px 0;width:100%}td,th{padding:6px 8px;border-bottom:1px solid #8884;text-align:left;vertical-align:top}select{width:100%}.warn{color:#b45309}button{font:inherit;padding:6px 16px}\";\nconst r = $input.first().json;\nconst esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst ok = String(r.stdout || '').trim() === 'ok';\nconst msg = ok ? '<h1>已儲存</h1><p>下一輪開始生效。</p>'\n  : `<h1>沒有儲存</h1><p class=\"warn\">${esc(String(r.stderr || r.stdout || r.error || '未知的錯誤').slice(0, 1000))}</p>`;\nreturn [{json: {html: `<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><title>Pipeline 各階段模型</title><style>${STYLE}</style></head><body>${msg}<p><a href=\"/webhook/pipeline-models\">回設定頁</a></p></body></html>`}}];\n"
+      }
+    },
+    {
+      "id": "5f0c1a10-0000-4000-8000-000000000009",
+      "name": "結果頁 HTML",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.html }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "GET /pipeline-models": {
+      "main": [
+        [
+          {
+            "node": "SSH stage-config show",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SSH stage-config show": {
+      "main": [
+        [
+          {
+            "node": "產生設定頁",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "產生設定頁": {
+      "main": [
+        [
+          {
+            "node": "設定頁 HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /pipeline-models": {
+      "main": [
+        [
+          {
+            "node": "檢查來源並編碼",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "檢查來源並編碼": {
+      "main": [
+        [
+          {
+            "node": "SSH stage-config set",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SSH stage-config set": {
+      "main": [
+        [
+          {
+            "node": "產生結果頁",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "產生結果頁": {
+      "main": [
+        [
+          {
+            "node": "結果頁 HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  }
+}
