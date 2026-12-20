@@ -4,7 +4,7 @@
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOGS="$HERE/logs"
 if [ -e "$HERE/PAUSE" ]; then echo "⏸  已暫停 — rm $HERE/PAUSE 即可恢復"; echo; fi
-for r in destiny-calculator stockMCP multi-agents gitMCPApplication video-dubbing; do
+for r in destiny-calculator stockMCP multi-agents gitMCPApplication video-dubbing session-memory; do
   # newest real run: smoke-test.sh dry runs (they end with a .notes-preview.md, real runs never do) would hide it
   L="$(ls -t "$LOGS/$r"-*.log 2>/dev/null | while read -r f; do [ -e "${f%.log}.notes-preview.md" ] || { echo "$f"; break; }; done)"
   [ -n "$L" ] || continue

@@ -1,5 +1,5 @@
 {
-  "name": "Auto-improve：持續自動改進（五個 repo 輪流跑）",
+  "name": "Auto-improve：持續自動改進（六個 repo 輪流跑）",
   "nodes": [
     {
       "id": "38233599-d364-437f-b10d-5e8a0d944dc7",
@@ -141,6 +141,28 @@
         }
       },
       "onError": "continueRegularOutput"
+    },
+    {
+      "id": "5366bd03-298f-4fd6-8227-4db6f5b5030b",
+      "name": "session-memory",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        1400,
+        100
+      ],
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "improve session-memory",
+        "cwd": "/"
+      },
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "sshWslAutoImpr01",
+          "name": "WSL 主機（auto-improve）"
+        }
+      },
+      "onError": "continueRegularOutput"
     }
   ],
   "connections": {
@@ -204,6 +226,17 @@
         [
           {
             "node": "video-dubbing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "video-dubbing": {
+      "main": [
+        [
+          {
+            "node": "session-memory",
             "type": "main",
             "index": 0
           }
