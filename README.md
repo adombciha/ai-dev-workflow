@@ -83,7 +83,7 @@ A QA failure or a Reviewer rejection returns to IMPLEMENTING. Past the retry lim
 
 ## 3. Environment
 
-- WSL2 + Docker: n8n, Qdrant (vector database), Hindsight (long-term memory for coding agents).
+- WSL2 + Docker: n8n, Qdrant (vector database). Unattended runs export `SESSION_MEMORY_DISABLED=1` to stay out of interactive `session-memory` stores.
 - Ollama on the Windows host for local models; `ollama-proxy/` lets containers reach it.
 - A status page served by an n8n webhook: progress per repository, runs today, convergence state.
 

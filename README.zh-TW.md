@@ -79,7 +79,7 @@ QA 失敗或 Reviewer 退回就回到 IMPLEMENTING；超過重試上限就停在
 
 ## 三、執行環境
 
-- WSL2 + Docker：n8n、Qdrant（向量資料庫）、Hindsight（coding agent 的長期記憶）。
+- WSL2 + Docker：n8n、Qdrant（向量資料庫）；無人值守執行會設定 `SESSION_MEMORY_DISABLED=1` 以避開互動式 `session-memory` 記憶庫。
 - Windows 上的 Ollama 跑本機模型；`ollama-proxy/` 讓容器連得到它。
 - n8n webhook 狀態頁：每個 repo 的進度、當天執行次數和收斂狀態。
 

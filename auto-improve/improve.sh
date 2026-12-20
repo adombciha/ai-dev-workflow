@@ -20,6 +20,7 @@ export HINDSIGHT_CONFIG="$(cd "$(dirname "$0")" && pwd)/hindsight-off.json"
 # context-mode and TokenEconomizer are for interactive sessions only (owner, 2026-12-16): unattended runs keep
 # the behaviour the pipeline was measured with. TE_DISABLE also reaches agy's TokenEconomizer hooks.
 export TE_DISABLE=1
+export SESSION_MEMORY_DISABLED=1 # unattended runs stay out of interactive session-memory stores
 PLUGINS_OFF='{"enabledPlugins":{"context-mode@context-mode":false,"tokeneconomizer@tokeneconomizer":false,"impeccable@impeccable":false}}'
 
 PLAN_MODEL="claude-opus-5-5"; PLAN_EFFORT="high"
@@ -315,8 +316,8 @@ READ_TOOLS=("Read" "Glob" "Grep" "TodoWrite" "mcp__codebase-memory-mcp"
 render_prompt() { python3 -c 'import os,string,sys; print(string.Template(open(sys.argv[1]).read()).safe_substitute(os.environ))' "$1"; }
 run_claude() { # <plan|exec|fix|tester|docs|translate|review|coord> <model> <effort> <timeout> <template> <json_out>
   local mode="$1" model="$2" effort="$3" limit="$4" tmpl="$5" out="$6" prompt rc=0 perm="default"
-  # no subagents (could pick other models, e.g. Fable), no skills (e.g. archify pages), no Hindsight memory
-  local -a tools=("${READ_TOOLS[@]}") deny=("Agent" "Workflow" "NotebookEdit" "Skill" "mcp__hindsight")
+  # no subagents (could pick other models, e.g. Fable), no skills (e.g. archify pages), no session-memory
+  local -a tools=("${READ_TOOLS[@]}") deny=("Agent" "Workflow" "NotebookEdit" "Skill" "mcp__session-memory")
   case "$mode" in
     exec | fix | docs | translate) tools+=("Edit" "Write" "Bash(git add:*)" "Bash(git mv:*)" "Bash(git commit:*)"); perm="acceptEdits" ;;
     tester) tools+=("Edit" "Write"); perm="acceptEdits" ;; # leaves its tests uncommitted: the script keeps only test files
