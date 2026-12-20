@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exercises improve.sh end to end with a fake `claude` and DRY_RUN=1: no model calls, no push, no PR.
-# Usage: smoke-test.sh [repo] [weaken|reject|nodocs|flaky|execnochange|ci|readme|notrans|testerbug|testwrong|agycoder|converge|stagecfg|stagefail|agyreadonly]
+# Usage: smoke-test.sh [repo] [weaken|reject|nodocs|flaky|execnochange|ci|readme|notrans|testerbug|testwrong|agycoder|converge|stagecfg|stagefail|agyreadonly|privacy|checkfail]
 #   default — a harmless commit: must pass every gate and be marked "可自動 merge"
 #   weaken  — the fake agent adds a skipped test: the auto-merge gate must refuse it
 #   reject  — a harmless commit, but the fake AI reviewer blocks it: no auto-merge
@@ -18,8 +18,9 @@
 #   stagefail — exec pinned to agy, which fails before doing anything: the default coder runs and the PR footer says so
 #   agyreadonly — plan, review and coordinator pinned to agy: read-only settings and plan mode, GitHub data in the
 #               prompt, a stray file from the reviewer reverted, the coordinator's ACTIONS_JSON handled (dry run)
-#   ci      — no run: ci_passed against a scripted fake gh (registration delay, pending, fail, endless hiccup),
-#             and create_pr's retries (refused once, failed call that still made the PR, gives up after 4 tries)
+#   privacy — fake Decision blocks the PR text: status privacy_blocked, no push, the local branch kept
+#   checkfail — fake Decision exits 2 (no verdict): gh-post refuses with 11, same outcome as privacy
+#   ci      — no run: ci_passed against a scripted fake gh (registration delay, pending, fail, endless hiccup)
 # Every mode also checks that the standing rules reach the plan, execute and review prompts.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -41,6 +42,20 @@ cat >"$FAKE/decision.py" <<'EOF'
 import os
 import sys
 
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "privacy":
+    if os.environ.get("FAKE_MODE") == "checkfail":
+        print("privacy check failed: unreadable Decision answer (smoke)", file=sys.stderr)
+        sys.exit(2)
+    if os.environ.get("FAKE_MODE") == "privacy":
+        print("blocked")
+        print("smoke: personal data detected")
+        sys.exit(0)
+    if os.environ.get("FAKE_DECISION_FAIL"):
+        sys.exit(3)  # Decision unavailable
+    print("ok")
+    print("smoke fake decision")
+    sys.exit(0)
 if os.environ.get("FAKE_DECISION_FAIL"):
     sys.exit(3)  # Decision unavailable
 print("medium")
@@ -197,18 +212,6 @@ EOF
   check 0 "1 no checks reported on the 'x' branch" "8 test\tpending\t0\tu" "0 test\tpass\t1m\tu"
   check 1 "8 test\tpending\t0\tu" "1 test\tfail\t1m\tu"
   check 1 "1 HTTP 502: Bad Gateway"
-  eval "$(sed -n '/^create_pr() {/,/^}/p' "$HERE/improve.sh")"
-  pr() { # <expected url or FAIL> <expected gh calls> <gh script lines: create, then list after each failure...>
-    local want="$1" calls="$2" got BASE=master BRANCH=b title=t body=x; shift 2
-    printf '%s\n' "$@" >"$FAKE/gh-script"; rm -f "$FAKE/gh-calls"
-    got="$(PATH="$FAKE/bin:$PATH" FAKE_DIR="$FAKE" PR_RETRY_SECONDS=0 create_pr 2>/dev/null || echo FAIL)"
-    [ "$got" = "$want" ] && [ "$(cat "$FAKE/gh-calls")" = "$calls" ] ||
-      { echo "create_pr gave '$got' after $(cat "$FAKE/gh-calls") gh calls, wanted '$want' after $calls, for: $*"; exit 1; }
-  }
-  pr u/1 1 "0 u/1"
-  pr u/2 3 "1 connect: connection refused" "0 " "0 u/2"
-  pr u/3 2 "1 timeout" "0 u/3" # the failed create had made the PR
-  pr FAIL 8 "1 refused" "0 " "1 refused" "0 " "1 refused" "0 " "1 refused" "0 "
   echo "smoke test OK (ci)"; exit 0
 fi
 run_improve() { FAKE_DIR="$FAKE" FAKE_MODE="$MODE" CLAUDE_BIN="$FAKE/claude" AGY_BIN="$FAKE/agy" SMOKE_STATE="$FAKE/state" \
@@ -258,12 +261,30 @@ if [ "$MODE" = converge ]; then
 fi
 out="$(run_improve)"
 echo "$out"
+if [ -z "$MODE" ]; then
+  # Only gh-post may publish; exclude agent permission deny strings like command(git push) and Bash(git push:*).
+  if grep -nE 'gh (pr (comment|create|edit|review)|issue (create|comment|edit|close))|privacy_gate|(^|[[:space:];|&]|[$]\()git push\b' "$HERE/improve.sh" "$HERE/redesign.sh" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#'; then
+    echo "forbidden direct publish or privacy_gate found in improve.sh / redesign.sh"
+    exit 1
+  fi
+fi
 python3 - "$out" "$MODE" "$FAKE" <<'EOF'
 import json, sys
 s, mode, fake = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
 if mode == "execnochange":
     assert s["status"] == "no_change" and "smoke: plan premise wrong" in s["detail"], s
     print("smoke test OK (execnochange)")
+    sys.exit()
+if mode in ("privacy", "checkfail"):
+    import os, re, subprocess
+    assert s["status"] == "privacy_blocked", s
+    why = "smoke: personal data detected" if mode == "privacy" else "unreadable Decision answer (smoke)"
+    assert "隱私檢查擋下" in s["detail"] and why in s["detail"], s
+    branch = re.search(r"本機分支 (auto/\S+)", s["detail"]).group(1)
+    repo = os.path.expanduser(f"~/{s['repo']}")
+    kept = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", branch], capture_output=True)
+    assert kept.returncode == 0, f"KEEP_BRANCH: {branch} must stay for the maintainer"
+    print(f"smoke test OK ({mode}); kept {branch} in {s['repo']}, delete it by hand")
     sys.exit()
 destiny = s["repo"] == "destiny-calculator"
 assert s["status"] == "dry_run", s

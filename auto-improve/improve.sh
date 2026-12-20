@@ -765,30 +765,35 @@ review_gate() { # [pr_url] — appends the AI verdict to $blockers; posts the re
   [ -z "$blockers" ] || return 0
   ai_review
   if [ -n "${1:-}" ]; then
-    local comment
-    local who="$REVIEW_MODEL / $REVIEW_EFFORT"; [ "$REVIEW_EFFORT" != - ] || who="agy $REVIEW_MODEL"
+    local comment short who rc=0
+    who="$REVIEW_MODEL / $REVIEW_EFFORT"; [ "$REVIEW_EFFORT" != - ] || who="agy $REVIEW_MODEL"
     comment="$(printf '### AI 審查（%s）：%s\n\n%s' "$who" "$REVIEW_VERDICT" "$REVIEW_TEXT")"
-    gh pr comment "$1" --body "${comment//"$HOME"\//"~/"}" || true # home paths as ~/ on GitHub (user, 2026-12-08)
+    "$GH_POST" pr comment "$1" --body "$comment" || rc=$?
+    if [ "$rc" -eq 10 ] || [ "$rc" -eq 11 ]; then
+      printf '%s\n' "$comment" >"$LOGDIR/$NAME-$TS.review-comment.md"
+      short="$(printf '### AI 審查（%s）：%s\n\n留言內容被隱私檢查擋下，全文留在本機日誌。' "$who" "$REVIEW_VERDICT")"
+      "$GH_POST" pr comment "$1" --body "$short" || true
+    fi
   fi
   if [ "$REVIEW_VERDICT" != APPROVE ]; then blockers="AI 審查不通過：$(printf '%s\n' "$REVIEW_TEXT" | one_line)"; fi
 }
 
-# 5. privacy (user, 2026-12-14: 「本機檢查 + Decision 1」): on a public repo nothing with personal data is pushed
-privacy_gate() { # stdin: text about to go public; returns 1 (reason in PRIVACY_REASON) when it must stay local
-  local decided rc=0
-  [ "$PUBLIC_REPO" = 1 ] || return 0
-  decided="$(python3 -I "$HERE/decision.py" privacy)" || rc=$?
-  if [ "$rc" = 3 ]; then echo "== privacy: local scan passed; Decision 1 unavailable"; return 0; fi
-  if [ "$rc" -ne 0 ]; then PRIVACY_REASON="privacy check failed (rc=$rc)"; return 1; fi
-  echo "== privacy: $(tr '\n' ' ' <<<"$decided")"
-  [ "$(sed -n 1p <<<"$decided")" = blocked ] || return 0
-  PRIVACY_REASON="$(sed -n 2p <<<"$decided")"
-  return 1
-}
-if ! privacy_gate < <(printf '%s\n%s\n' "$title" "${body//"$HOME"\//"~/"}"; git log --format=%B "origin/$BASE..HEAD"; git diff "origin/$BASE...HEAD"); then
+# 5. publish: privacy check, push and PR creation all live inside gh-post (DRY_RUN=1 checks only)
+PR_ERR="$LOGDIR/$NAME-$TS.gh-post.err"
+rc=0
+url="$("$GH_POST" pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "$body" 2>"$PR_ERR")" || rc=$?
+if [ -s "$PR_ERR" ]; then cat "$PR_ERR"; fi
+if [ "$rc" -eq 10 ] || [ "$rc" -eq 11 ]; then
   KEEP_BRANCH=1
-  summary privacy_blocked "" "$title · 隱私檢查擋下（$PRIVACY_REASON），沒有 push；本機分支 $BRANCH 留給 maintainer 檢查"
+  reason="$(one_line <"$PR_ERR")"
+  summary privacy_blocked "" "$title · 隱私檢查擋下（${reason:-rc=$rc}），沒有 push；本機分支 $BRANCH 留給 maintainer 檢查"
   exit 0
+fi
+if [ "$rc" -ne 0 ]; then
+  KEEP_BRANCH=1 # a failed push must not delete the finished work
+  reason="$(one_line <"$PR_ERR")"
+  summary error "" "$title · gh-post failed (rc=$rc${reason:+: $reason})"
+  exit "$rc"
 fi
 
 move_only() { # the title names MOVE_ONLY_ISSUE and no other issue, and the diff only moves code (move_only.py)
@@ -807,19 +812,6 @@ if [ "${DRY_RUN:-0}" = 1 ]; then # smoke-test.sh: stop before anything leaves th
   summary dry_run "" "$title · $MODELS · $verdict"
   exit 0
 fi
-git push --quiet -u origin "$BRANCH"
-create_pr() { # prints the PR URL; retried: one refused connection to api.github.com ended a finished run (2026-12-10)
-  local url="" i
-  for i in 1 2 3 4; do
-    # GitHub text shows home paths as ~/, never /home/<user>/ (user, 2026-12-08: 「路徑一律寫成 ~/」)
-    url="$(gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "${body//"$HOME"\//"~/"}")" && break
-    url="$(gh pr list --head "$BRANCH" --json url -q '.[0].url' || true)" # a failed call may still have created it
-    [ -n "$url" ] && break
-    [ "$i" = 4 ] || sleep "${PR_RETRY_SECONDS:-30}"
-  done
-  [ -n "$url" ] && printf '%s\n' "$url"
-}
-url="$(create_pr)"
 blockers="$(automerge_blockers "$url" | one_line)"
 review_gate "$url"
 merge_pr() { # repos allow different methods (stockMCP: rebase only) — use the first one accepted

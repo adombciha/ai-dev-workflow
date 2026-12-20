@@ -16,8 +16,11 @@ stdin and print the indices of up to 2 the maintainer most likely wants (or `non
 a reason line with each candidate's probability. Candidates the local scan flags are never sent.
 DECISION_MODEL=decision-1|decision-2 picks the model (default decision-1); a model without
 calibrated thresholds in THRESHOLDS exits 3, so improve.sh keeps the stage's default.
-Exit 3 when Decision 1 is unavailable (no key file, API error): improve.sh then keeps
-its own rule. The key is read from ~/keys/gemini-decision.env and never printed.
+Exit 3 when Decision 1 is unavailable (no key file, network or API error): improve.sh then
+keeps its own rule, and for privacy gh-post publishes on the local scan alone, with a footer
+on pull requests. Exit 2 when the privacy check reaches no verdict: the local scan cannot run
+(e.g. an unreadable pattern file), Decision's answer cannot be read, or the text is longer
+than MAX_PRIVACY_CHUNKS pieces: gh-post then refuses to publish. The key is read from ~/keys/gemini-decision.env and never printed.
 """
 
 import json
@@ -170,6 +173,17 @@ PATTERNS_FILE = (
 )  # owner's own regexes, one per line
 
 
+class CheckFailed(Exception):
+    """The privacy check reached no verdict (exit 2): gh-post must not publish."""
+
+
+class LocalScanError(CheckFailed):
+    """Raised when the local privacy scan itself could not run."""
+
+
+MAX_PRIVACY_CHUNKS = 5  # Decision reads MAX_DIFF_CHARS at a time; longer text is refused, never partly checked
+
+
 def _local_hits(text: str) -> list[str]:
     """Deterministic scan; names what matched, never the matched text (reasons reach logs)."""
     home = Path.home()
@@ -180,10 +194,13 @@ def _local_hits(text: str) -> list[str]:
         hits.append("API key or token")
     if str(home) in text or re.search(rf"\b{re.escape(home.name)}\b", text):
         hits.append("home path or account name")
-    if PATTERNS_FILE.exists():
-        lines = PATTERNS_FILE.read_text(encoding="utf-8").splitlines()
-        if any(p.strip() and re.search(p.strip(), text) for p in lines):
-            hits.append(f"a pattern in {PATTERNS_FILE.name}")
+    try:
+        if PATTERNS_FILE.exists():
+            lines = PATTERNS_FILE.read_text(encoding="utf-8").splitlines()
+            if any(p.strip() and re.search(p.strip(), text) for p in lines):
+                hits.append(f"a pattern in {PATTERNS_FILE.name}")
+    except (OSError, UnicodeDecodeError, re.error) as exc:
+        raise LocalScanError(f"{PATTERNS_FILE.name}: {type(exc).__name__}") from exc
     return hits
 
 
@@ -194,15 +211,30 @@ def privacy(text: str) -> tuple[str, str]:
         return "blocked", "local scan: " + ", ".join(hits)
     if not text.strip():
         return "ok", "empty text"
-    answers = ask(
-        text[:MAX_DIFF_CHARS],
-        {"personal": {"type": "noul", "instructions": PERSONAL}},
-        "decision-1",  # not switchable: Decision 2 caught 7 of 16 made-up leaks at 0.3 (2026-12-18)
-    )
-    p = float(answers["personal"]["noul"])
+    chunks = [text[i:i + MAX_DIFF_CHARS] for i in range(0, len(text), MAX_DIFF_CHARS)]
+    if len(chunks) > MAX_PRIVACY_CHUNKS:
+        raise CheckFailed(f"text too long for Decision ({len(text)} characters)")
+    p = max(_personal(chunk) for chunk in chunks)
     return (
         "blocked" if p >= MIN_PERSONAL else "ok"
     ), f"Decision 1: p(personal data)={p:.2f}"
+
+
+def _personal(chunk: str) -> float:
+    """Decision 1's p(personal data). No key or no network stays OSError/URLError (exit 3, unavailable);
+    an answer that arrived but cannot be read is CheckFailed (exit 2), so nothing is published on it."""
+    try:
+        answers = ask(
+            chunk,
+            {"personal": {"type": "noul", "instructions": PERSONAL}},
+            "decision-1",  # not switchable: Decision 2 caught 7 of 16 made-up leaks at 0.3 (2026-12-18)
+        )
+        p = float(answers["personal"]["noul"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CheckFailed(f"unreadable Decision answer ({type(exc).__name__})") from exc
+    if not 0 <= p <= 1:
+        raise CheckFailed("Decision answer out of range")
+    return p
 
 
 SMALL_TASK = (
@@ -295,6 +327,12 @@ def main() -> int:
         return 64
     try:
         answer, reason = COMMANDS[sys.argv[1]]()
+    except LocalScanError:
+        print("local scan failed", file=sys.stderr)
+        return 2
+    except CheckFailed as exc:
+        print(f"privacy check failed: {exc}", file=sys.stderr)
+        return 2
     except (OSError, urllib.error.URLError, KeyError, ValueError, TypeError) as exc:
         print(f"Decision unavailable ({type(exc).__name__})", file=sys.stderr)
         return 3

@@ -106,4 +106,40 @@ flagged = [{"title": "x", "body": "mail jane.doe@corp-mail.net"}, {"title": "ok"
 assert d.pick_ideas(flagged)[0] == "1"  # index into the original list, not the sent one
 assert "jane.doe" not in sent[-1]["input"] and "Idea 1" not in sent[-1]["input"]
 assert "Maintainer decisions" in sent[-1]["input"]
+# privacy: an answer that arrived but cannot be read reaches no verdict (CheckFailed, exit 2),
+# unlike no key or no network (exit 3); long text is checked piece by piece, never cut short
+def answering(reply):
+    def post(body: dict) -> dict:
+        sent.append(body)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    return post
+
+
+for reply in ({"personal": {}}, {"personal": {"noul": "abc"}}, {"personal": None}, {"personal": {"noul": 1.5}},
+              KeyError("answers"), ValueError("bad json")):
+    d._post = answering(reply)
+    try:
+        d.privacy("plain text")
+    except d.CheckFailed:
+        pass
+    else:
+        raise AssertionError(f"{reply!r} must not count as a verdict")
+
+sent.clear()
+scores = iter([0.1, 0.6, 0.2])
+d._post = lambda body: (sent.append(body), {"personal": {"noul": next(scores)}})[1]
+long_text = "a" * (2 * d.MAX_DIFF_CHARS + 10)
+verdict, reason = d.privacy(long_text)
+assert verdict == "blocked" and "0.60" in reason, (verdict, reason)  # the worst piece decides
+assert [len(b["input"]) for b in sent] == [d.MAX_DIFF_CHARS, d.MAX_DIFF_CHARS, 10]
+sent.clear()
+try:
+    d.privacy("a" * (d.MAX_PRIVACY_CHUNKS * d.MAX_DIFF_CHARS + 1))
+except d.CheckFailed:
+    assert not sent, "too long: refused before anything is sent"
+else:
+    raise AssertionError("text beyond MAX_PRIVACY_CHUNKS must be refused")
+
 print("decision: all checks passed")

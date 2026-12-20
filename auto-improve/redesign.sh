@@ -78,7 +78,7 @@ git fetch --quiet origin
 BASE="$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)"
 PUBLIC_REPO=1
 if [ "$(gh repo view --json visibility -q .visibility 2>/dev/null || true)" = PRIVATE ]; then PUBLIC_REPO=0; fi
-export PUBLIC_REPO
+export PUBLIC_REPO GH_POST="$HERE/gh-post"
 open_redesign="$(gh pr list --state open --json headRefName -q '[.[] | select(.headRefName | startswith("redesign/"))] | length')"
 if [ "${DRY_RUN:-0}" != 1 ] && [ "$open_redesign" -gt 0 ]; then summary skipped "" "a redesign PR is still open; review it first"; exit 0; fi
 
@@ -141,23 +141,23 @@ fi
 title="feat: redesign the $NAME UI ($MODEL + Stitch + impeccable)"
 redesign_md="$(cat REDESIGN.md 2>/dev/null || echo '(the agent wrote no REDESIGN.md)')"
 body="$(printf '%s\n\n---\n**%s final reply:** %s\n\nTests: pass (`%s`). Screenshots, if any, stay local: %s\n\n此 PR 由 redesign.sh 產生，**不會自動 merge**，等 owner 審。' \
-  "$redesign_md" "$MODEL" "$reply" "${TEST_CMD//"$HOME"\//"~/"}" "${SHOTS_DIR//"$HOME"\//"~/"}")"
+  "$redesign_md" "$MODEL" "$reply" "$TEST_CMD" "$SHOTS_DIR")"
 
-privacy_gate() { # same contract as improve.sh step 5; stdin = everything about to go public
-  local decided rc=0
-  [ "$PUBLIC_REPO" = 1 ] || return 0
-  decided="$(python3 -I "$HERE/decision.py" privacy)" || rc=$?
-  if [ "$rc" = 3 ]; then echo "== privacy: local scan passed; Decision 1 unavailable"; return 0; fi
-  if [ "$rc" -ne 0 ]; then PRIVACY_REASON="privacy check failed (rc=$rc)"; return 1; fi
-  echo "== privacy: $(tr '\n' ' ' <<<"$decided")"
-  [ "$(sed -n 1p <<<"$decided")" = blocked ] || return 0
-  PRIVACY_REASON="$(sed -n 2p <<<"$decided")"
-  return 1
-}
-if ! privacy_gate < <(printf '%s\n%s\n' "$title" "${body//"$HOME"\//"~/"}"; git log --format=%B "origin/$BASE..HEAD"; git diff "origin/$BASE...HEAD"); then
+PR_ERR="$LOGDIR/$NAME-redesign-$TS.gh-post.err"
+rc=0
+url="$("$GH_POST" pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "$body" 2>"$PR_ERR")" || rc=$?
+if [ -s "$PR_ERR" ]; then cat "$PR_ERR"; fi
+if [ "$rc" -eq 10 ] || [ "$rc" -eq 11 ]; then
   KEEP_BRANCH=1
-  summary privacy_blocked "" "隱私檢查擋下（$PRIVACY_REASON），沒有 push；本機分支 $BRANCH 留給 owner 檢查"
+  reason="$(sed -z 's/\n$//; s/\n/；/g' <"$PR_ERR")"
+  summary privacy_blocked "" "隱私檢查擋下（${reason:-rc=$rc}），沒有 push；本機分支 $BRANCH 留給 owner 檢查"
   exit 0
+fi
+if [ "$rc" -ne 0 ]; then
+  KEEP_BRANCH=1 # a failed push must not delete the finished work
+  reason="$(sed -z 's/\n$//; s/\n/；/g' <"$PR_ERR")"
+  summary error "" "gh-post failed (rc=$rc${reason:+: $reason})"
+  exit "$rc"
 fi
 
 if [ "${DRY_RUN:-0}" = 1 ]; then
@@ -165,12 +165,4 @@ if [ "${DRY_RUN:-0}" = 1 ]; then
   summary dry_run "" "$title"
   exit 0
 fi
-git push --quiet -u origin "$BRANCH"
-url=""
-for i in 1 2 3 4; do # one refused GitHub connection must not lose a finished run (improve.sh, 2026-12-10)
-  url="$(gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "${body//"$HOME"\//"~/"}")" && break
-  url="$(gh pr list --head "$BRANCH" --json url -q '.[0].url' || true)"
-  [ -n "$url" ] && break
-  [ "$i" = 4 ] || sleep 30
-done
 summary pr_opened "$url" "$title · never auto-merged"
