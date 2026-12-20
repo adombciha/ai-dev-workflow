@@ -8,7 +8,7 @@ NODE_BINS="$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -rV | pas
 export PATH="$HOME/.local/bin:${NODE_BINS:+$NODE_BINS:}/usr/local/bin:/usr/bin:/bin"
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 HERE="$(cd "$(dirname "$0")" && pwd)"
-export HINDSIGHT_CONFIG="$HERE/hindsight-off.json" TE_DISABLE=1 SESSION_MEMORY_DISABLED=1 # same as improve.sh: unattended runs stay out of all three
+export HINDSIGHT_CONFIG="$HERE/hindsight-off.json" TE_DISABLE=1 # same as improve.sh: unattended runs stay out of both
 
 NAME="${1:-}"
 COPY=() # gitignored files the tests need (copied, never linked)
@@ -118,7 +118,7 @@ else
   timeout "$LIMIT" "${CLAUDE_BIN:-claude}" -p "$prompt" --model "$MODEL" --effort "$EFFORT" --permission-mode acceptEdits \
     --output-format json --settings '{"enabledPlugins":{"context-mode@context-mode":false,"tokeneconomizer@tokeneconomizer":false}}' \
     --allowedTools Read Glob Grep Edit Write Bash TodoWrite Skill mcp__stitch \
-    --disallowedTools Agent Workflow mcp__session-memory "Bash(git push:*)" "Bash(gh:*)" "Bash(curl:*)" "Bash(wget:*)" "Bash(ssh:*)" \
+    --disallowedTools Agent Workflow mcp__ai-memory "Bash(git push:*)" "Bash(gh:*)" "Bash(curl:*)" "Bash(wget:*)" "Bash(ssh:*)" \
       "Bash(scp:*)" "Bash(sudo:*)" "Bash(docker:*)" "Bash(agy:*)" "Bash(claude:*)" "Bash(codex:*)" </dev/null >"$OUT" || rc=$?
 fi
 echo "== $ENGINE end $(date -Is) rc=$rc"
