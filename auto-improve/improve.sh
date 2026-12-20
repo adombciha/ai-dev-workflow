@@ -178,7 +178,20 @@ case "$NAME" in
 - Tests must never load real models, call a real Ollama, start CosyVoice, use the GPU, download weights or need ffmpeg: mock them, as the existing tests do. The models/, vendor/, data/ and .venv-cosyvoice/ folders are not available to you or the tests.
 - README.md is Traditional Chinese (Taiwan usage); README.en.md and README.ja.md are its translations.
 - Personal media or transcripts never go into the repo: it is public." ;;
-  *) echo '{"status":"error","detail":"usage: improve.sh <destiny-calculator|stockMCP|multi-agents|gitMCPApplication|video-dubbing>"}'; exit 2 ;;
+  session-memory) # added 2026-12-20 (user: 「加入session-memory改善」); public repo, Rust
+    REPO="$HOME/session-memory"
+    # no shared CARGO_TARGET_DIR: tests bake their worktree path in (env!("CARGO_MANIFEST_DIR")); a fresh build + tests takes ~25 s
+    export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=2
+    # tests drop the switch this script exports to keep agents out of the live store: it turns the MCP tools off (2026-12-20)
+    TEST_CMD="cargo fmt --check && cargo clippy -q --all-targets -- -D warnings && env -u SESSION_MEMORY_DISABLED cargo test -q"
+    REPO_NOTES="- A local memory store shared by coding-agent harnesses (Claude Code, Codex, agy): hooks, a stdio MCP server, a CLI, SQLite with FTS5. GLOSSARY.md defines the project's terms; use them.
+- Open issues #1–#5 are the owner's architecture plan (work them in order #1 → #2 → #3; #1 records owner decisions). Prefer them over new ideas.
+- Tests must never touch the real store or real harness config: point XDG_DATA_HOME and HOME at tempfile dirs, as the existing tests do. Never run the installed ~/.local/bin/session-memory.
+- This pipeline exports SESSION_MEMORY_DISABLED=1, which some tests inherit and then fail: run tests as \`env -u SESSION_MEMORY_DISABLED cargo test\`. Making each test clear SESSION_MEMORY_* itself (env_remove) is a welcome fix.
+- Hooks must always exit 0 and stay fast (150 ms budget): a failing hook must never break a harness.
+- Keep every .rs file under 800 lines. Fixtures hold no real transcripts or personal data: the repo is public.
+- Merging does not deploy: the owner rebuilds and installs the binary by hand." ;;
+  *) echo '{"status":"error","detail":"usage: improve.sh <destiny-calculator|stockMCP|multi-agents|gitMCPApplication|video-dubbing|session-memory>"}'; exit 2 ;;
 esac
 
 TS="$(date +%Y%m%d-%H%M%S)"
@@ -311,7 +324,8 @@ READ_TOOLS=("Read" "Glob" "Grep" "TodoWrite" "mcp__codebase-memory-mcp"
   "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"
   "Bash(gh issue list:*)" "Bash(gh issue view:*)" "Bash(gh pr list:*)" "Bash(gh pr view:*)"
   "Bash($REPO/.venv/bin/python:*)" "Bash(ls:*)" "Bash(cat:*)" "Bash(grep:*)" "Bash(find:*)" "Bash(wc:*)"
-  "Bash($HOME/.local/bin/ruff check:*)" "Bash(ruff check:*)") # multi-agents' TEST_CMD lints: denied ruff = no commit (2026-12-08)
+  "Bash($HOME/.local/bin/ruff check:*)" "Bash(ruff check:*)" # multi-agents' TEST_CMD lints: denied ruff = no commit (2026-12-08)
+  "Bash(cargo test:*)" "Bash(cargo check:*)" "Bash(cargo build:*)" "Bash(cargo clippy:*)" "Bash(cargo fmt --check:*)" "Bash(env -u SESSION_MEMORY_DISABLED cargo test:*)") # session-memory's TEST_CMD
 
 render_prompt() { python3 -c 'import os,string,sys; print(string.Template(open(sys.argv[1]).read()).safe_substitute(os.environ))' "$1"; }
 run_claude() { # <plan|exec|fix|tester|docs|translate|review|coord> <model> <effort> <timeout> <template> <json_out>
@@ -319,7 +333,7 @@ run_claude() { # <plan|exec|fix|tester|docs|translate|review|coord> <model> <eff
   # no subagents (could pick other models, e.g. Fable), no skills (e.g. archify pages), no session-memory
   local -a tools=("${READ_TOOLS[@]}") deny=("Agent" "Workflow" "NotebookEdit" "Skill" "mcp__session-memory")
   case "$mode" in
-    exec | fix | docs | translate) tools+=("Edit" "Write" "Bash(git add:*)" "Bash(git mv:*)" "Bash(git commit:*)"); perm="acceptEdits" ;;
+    exec | fix | docs | translate) tools+=("Edit" "Write" "Bash(git add:*)" "Bash(git mv:*)" "Bash(git commit:*)" "Bash(cargo fmt:*)"); perm="acceptEdits" ;;
     tester) tools+=("Edit" "Write"); perm="acceptEdits" ;; # leaves its tests uncommitted: the script keeps only test files
     coord) # reads code; writes only GitHub issues/comments (never in a dry run)
       deny+=("Edit" "Write")

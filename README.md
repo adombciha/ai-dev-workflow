@@ -8,7 +8,7 @@ Evan (Hua Chen) Lin · December 2026 · GitHub: https://github.com/adombciha
 
 I designed and run two systems that work together:
 
-1. **An n8n auto-improve pipeline** (this repository). Every 10 minutes n8n starts one run on each of 5 repositories: plan → implement → independent tests → docs → checks → AI review → merge. Nobody watches the runs. The pipeline checks every result itself instead of trusting what the AI reports.
+1. **An n8n auto-improve pipeline** (this repository). Every 10 minutes n8n starts one run on each of 6 repositories: plan → implement → independent tests → docs → checks → AI review → merge. Nobody watches the runs. The pipeline checks every result itself instead of trusting what the AI reports.
 2. **[Multi-Agent Orchestrator](https://github.com/adombciha/multiple-agents-orch)** (open source, Python). A deterministic state machine coordinates PM, Architect, RD, QA and Reviewer roles and assigns each role to a local Ollama model or a cloud model. Every change happens in its own Git worktree, and delivery always needs a human confirmation.
 
 How they fit: the pipeline improves the Orchestrator every day. The next step is to let the Orchestrator take over the pipeline's implementation stage, so simple work goes to local models and Claude is used only where it is needed, which saves tokens.
@@ -27,7 +27,7 @@ How they fit: the pipeline improves the Orchestrator every day. The next step is
 ### Flow
 
 ```
-n8n schedule (every 10 minutes) → SSH → improve.sh <repo>, for 5 repositories in turn
+n8n schedule (every 10 minutes) → SSH → improve.sh <repo>, for 6 repositories in turn
   Pre-checks: pause switch, at most 9 runs per repository per day, skip a repository that
               still has an open pull request, skip a repository that has converged
   1.  Plan            Claude Opus reads the README, open issues, review comments on past pull
@@ -94,6 +94,7 @@ A QA failure or a Reviewer rejection returns to IMPLEMENTING. Past the retry lim
 | [multiple-agents-orch](https://github.com/adombciha/multiple-agents-orch) | The Multi-Agent Orchestrator above | public |
 | [video-dubbing](https://github.com/adombciha/video-dubbing) | Local video dubbing, Chinese ↔ English; speech recognition, translation and speech synthesis all run on the local machine | public |
 | [destiny-calculator](https://github.com/adombciha/destiny-calculator) | Streamlit astrology chart tool (Zi Wei Dou Shu, BaZi, Western and Vedic astrology and more) | public |
+| [session-memory](https://github.com/adombciha/session-memory) | Local memory shared by coding agents (Claude Code, Codex, agy): branch handoffs, gotchas, first-turn context; Rust | public |
 | stockMCP | Taiwan market index analyzer with an MCP server | private |
 | gitMCPApplication | Desktop app: pick files, let an AI draft a Conventional Commits message, review it, commit and push | private |
 
@@ -107,7 +108,7 @@ A QA failure or a Reviewer rejection returns to IMPLEMENTING. Past the retry lim
 | `auto-improve/status.sh` | Status report for the n8n status page |
 | `auto-improve/ssh-entry.sh` | SSH forced command: n8n's key can only run `improve <repo>` or `status` |
 | `auto-improve/notes/multi-agents.rules.md` | Example of a per-repository rules file |
-| `n8n/autoImproveNight1.json` | The n8n workflow: schedule → 5 SSH nodes (credentials not included) |
+| `n8n/autoImproveNight1.json` | The n8n workflow: schedule → 6 SSH nodes (credentials not included) |
 | `docker-compose.yml` | n8n and Qdrant, bound to localhost only |
 | `ollama-proxy/ollama_proxy.py` | Forwards container traffic to Ollama on the Windows host |
 
