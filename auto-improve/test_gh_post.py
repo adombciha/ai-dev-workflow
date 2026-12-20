@@ -105,13 +105,13 @@ class Harness:
         _git(self.repo, "config", "user.name", "Test Bot")
         _git(self.repo, "config", "user.email", "test@example.com")
         _git(self.repo, "remote", "add", "origin", str(self.origin))
-        (self.repo / "app.txt").write_text("base line\n", encoding="utf-8")
+        (self.repo / "app.txt").write_text("base context sentinel\nremoved line sentinel\n", encoding="utf-8")
         _git(self.repo, "add", "app.txt")
         _git(self.repo, "commit", "-m", "chore: initial commit")
         _git(self.repo, "push", "-u", "origin", "master")
 
         _git(self.repo, "checkout", "-b", "b")
-        (self.repo / "app.txt").write_text("base line\nadded diff sentinel\n", encoding="utf-8")
+        (self.repo / "app.txt").write_text("base context sentinel\nadded diff sentinel\n", encoding="utf-8")
         _git(self.repo, "add", "app.txt")
         _git(self.repo, "commit", "-m", "feat: unique commit sentinel")
 
@@ -283,6 +283,10 @@ def test_pr_create_happy_path_scans_commits_and_diff() -> None:
         scanned = h.decision_input()
         assert "feat: unique commit sentinel" in scanned, scanned
         assert "added diff sentinel" in scanned, scanned
+        assert "app.txt" in scanned, scanned  # new file paths are published too
+        # already public on the base branch: context, deleted lines and hunk headers are not re-checked
+        assert "base context sentinel" not in scanned, scanned
+        assert "removed line sentinel" not in scanned, scanned
         assert h.gh_invocations() == [
             ["pr", "create", "--base", "master", "--head", "b", "--title", "t", "--body", "x"]
         ]

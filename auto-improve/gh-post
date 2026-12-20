@@ -104,6 +104,12 @@ def _append_footer(args: list[str], body_pos: tuple[int, str | None] | None) -> 
     return updated
 
 
+def _added_lines(diff: str) -> str:
+    """What the pull request adds: `+` lines (new paths included) and rename targets.
+    Context, deleted lines and hunk headers are already public on the base branch (owner, 2026-12-20)."""
+    return "\n".join(line for line in diff.splitlines() if line.startswith(("+", "rename to ")))
+
+
 def _git_pr_text(base: str, head: str) -> str:
     parts: list[str] = []
     for cmd in (
@@ -121,7 +127,7 @@ def _git_pr_text(base: str, head: str) -> str:
         if done.returncode != 0:
             detail = done.stderr.strip() or f"rc={done.returncode}"
             raise RuntimeError(f"{' '.join(cmd[:2])} failed ({detail})")
-        parts.append(done.stdout)
+        parts.append(_added_lines(done.stdout) if cmd[1] == "diff" else done.stdout)
     return "\n".join(parts)
 
 
