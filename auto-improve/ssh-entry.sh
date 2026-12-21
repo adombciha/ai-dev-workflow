@@ -23,10 +23,10 @@ for repo in destiny-calculator stockMCP; do
     esac
   done
 done
-for repo in destiny-calculator stockMCP multi-agents gitMCPApplication video-dubbing session-memory; do
+for repo in destiny-calculator stockMCP multi-agents gitMCPApplication video-dubbing; do
   case "${SSH_ORIGINAL_COMMAND:-}" in
     *"improve $repo") exec "$(dirname "$0")/improve.sh" "$repo" ;;
   esac
 done
-echo '{"status":"error","detail":"command not allowed; send: improve <destiny-calculator|stockMCP|multi-agents|gitMCPApplication|video-dubbing|session-memory>, redesign <destiny-calculator|stockMCP> <agy|claude>, stage-config show|set <base64>, or status"}'
+echo '{"status":"error","detail":"command not allowed; send: improve <destiny-calculator|stockMCP|multi-agents|gitMCPApplication|video-dubbing>, redesign <destiny-calculator|stockMCP> <agy|claude>, stage-config show|set <base64>, or status"}'
 exit 1

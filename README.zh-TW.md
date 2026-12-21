@@ -8,7 +8,7 @@
 
 我自己設計並在運作兩套互相配合的系統：
 
-1. **n8n 自動改進流水線**（就是這個 repo）：n8n 每 10 分鐘觸發一次，輪流對 6 個 repo 跑「規劃 → 實作 → 獨立測試 → 文件 → 檢查 → AI 審查 → 合併」。全程無人值守，每一步的結果都由流水線自己驗證，不採信 AI 的自我回報。
+1. **n8n 自動改進流水線**（就是這個 repo）：n8n 每 10 分鐘觸發一次，輪流對 5 個 repo 跑「規劃 → 實作 → 獨立測試 → 文件 → 檢查 → AI 審查 → 合併」。全程無人值守，每一步的結果都由流水線自己驗證，不採信 AI 的自我回報。
 2. **[Multi-Agent Orchestrator](https://github.com/adombciha/multiple-agents-orch)**（開源，Python）：用確定性狀態機協調 PM、Architect、RD、QA、Reviewer 等角色，把每個角色分派給本機 Ollama 或雲端模型；變更都在獨立的 Git worktree 裡進行，交付前一定要人確認。
 
 兩者的關係：流水線每天在改進 Orchestrator 本身。下一步是讓 Orchestrator 接手流水線的實作階段，簡單的工作交給本機模型，只在需要時才用 Claude，以降低 token 用量。
@@ -27,7 +27,7 @@
 ### 流程
 
 ```
-n8n 排程（每 10 分鐘）→ SSH → improve.sh <repo>，6 個 repo 依序執行
+n8n 排程（每 10 分鐘）→ SSH → improve.sh <repo>，5 個 repo 依序執行
   前置檢查：暫停開關、每個 repo 每天最多 9 次、該 repo 還有未合併的 PR 就跳過、已收斂就跳過
   1.  規劃      Claude Opus 讀 README、open issues、過去 PR 的審查意見和研究筆記，只挑一件事：
                 open issue → roadmap → 找得到重現方法的 bug。同時評難度、決定由哪個模型寫程式
@@ -79,7 +79,7 @@ QA 失敗或 Reviewer 退回就回到 IMPLEMENTING；超過重試上限就停在
 
 ## 三、執行環境
 
-- WSL2 + Docker：n8n、Qdrant（向量資料庫）；無人值守執行會設定 `SESSION_MEMORY_DISABLED=1` 以避開互動式 `session-memory` 記憶庫。
+- WSL2 + Docker：n8n、Qdrant（向量資料庫）；無人值守執行不會寫進 ai-memory：它只記錄放了 `.ai-memory.toml` 標記檔的 repo，pipeline 的 worktree 沒有標記檔，pipeline 的 agent 也不能用它的 MCP 工具。
 - Windows 上的 Ollama 跑本機模型；`ollama-proxy/` 讓容器連得到它。
 - n8n webhook 狀態頁：每個 repo 的進度、當天執行次數和收斂狀態。
 
@@ -90,7 +90,6 @@ QA 失敗或 Reviewer 退回就回到 IMPLEMENTING；超過重試上限就停在
 | [multiple-agents-orch](https://github.com/adombciha/multiple-agents-orch) | 上面的 Multi-Agent Orchestrator | 公開 |
 | [video-dubbing](https://github.com/adombciha/video-dubbing) | 地端影片配音，中英互轉；語音辨識、翻譯、語音合成都在本機執行 | 公開 |
 | [destiny-calculator](https://github.com/adombciha/destiny-calculator) | Streamlit 命盤工具（紫微斗數、八字、占星等） | 公開 |
-| [session-memory](https://github.com/adombciha/session-memory) | 多個 coding agent（Claude Code、Codex、agy）共用的本機記憶：分支交接、踩坑紀錄、第一輪帶入的參考；Rust | 公開 |
 | stockMCP | 台股指數分析，附 MCP server | 私人 |
 | gitMCPApplication | 桌面 app：選檔案、AI 草擬 Conventional Commits 訊息、確認後 commit 並 push | 私人 |
 
@@ -104,7 +103,7 @@ QA 失敗或 Reviewer 退回就回到 IMPLEMENTING；超過重試上限就停在
 | `auto-improve/status.sh` | 給 n8n 狀態頁用的進度報告 |
 | `auto-improve/ssh-entry.sh` | SSH forced command：n8n 的金鑰只能執行 `improve <repo>` 或 `status` |
 | `auto-improve/notes/multi-agents.rules.md` | 每個 repo 規則檔的範例 |
-| `n8n/autoImproveNight1.json` | n8n workflow：排程 → 6 個 SSH 節點（不含憑證） |
+| `n8n/autoImproveNight1.json` | n8n workflow：排程 → 5 個 SSH 節點（不含憑證） |
 | `docker-compose.yml` | n8n 和 Qdrant，只開放給本機 |
 | `ollama-proxy/ollama_proxy.py` | 把容器的連線轉給 Windows 上的 Ollama |
 
