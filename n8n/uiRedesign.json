@@ -16,7 +16,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [240, 0],
-      "notes": "repo: destiny-calculator 或 stockMCP。engine: agy（gemini-4-neon-high）或 claude（Opus 5.5 high）。改好再按 Execute。跑完開 PR，永遠不自動 merge。",
+      "notes": "repo: destiny-calculator 或 stockMCP。engine: agy（gemini-4-neon-high）或 claude（Opus 5.6 high）。改好再按 Execute。跑完開 PR，永遠不自動 merge。",
       "parameters": {
         "mode": "manual",
         "assignments": {

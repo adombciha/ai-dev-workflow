@@ -26,16 +26,16 @@ READ_ONLY_STAGES = ("plan", "review", "coord")
 AGY_READ_ONLY_PROVEN = True
 
 CLAUDE_EFFORTS = ["low", "medium", "high", "auto"]
-CLAUDE_MODELS = {m: CLAUDE_EFFORTS for m in ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")}
+CLAUDE_MODELS = {m: CLAUDE_EFFORTS for m in ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6")}
 # agy model id = "<model>-<effort>"; auto lets Decision pick -medium or -high. Never gemini-4-carbon-*, never agy claude-*/gpt-*.
 # Gemini Helium (2026-12-18) replaces Hydrogen: cheaper per task in agy; its agy ids have no "4" (gemini-helium-high).
 AGY_MODELS = {m: ["low", "medium", "high", "auto"] for m in ("gemini-helium", "gemini-4-hydrogen", "gemini-4-neon")}
 # AI review gates auto-merge: Opus or Neon only (owner, 2026-12-19: 「只有opus/neon」「sonnent太弱」).
-REVIEW_MODELS = {"claude": {"claude-opus-5-5": ["medium", "high", "auto"]}, "agy": {"gemini-4-neon": ["high"]}}
+REVIEW_MODELS = {"claude": {"claude-opus-5-6": ["medium", "high", "auto"]}, "agy": {"gemini-4-neon": ["high"]}}
 # Opus xhigh only in the stages that run once per round (owner, 2026-12-20: 「只開放規劃或審查」); never for
 # exec, tester, docs, translate or coord, and never for agy. "auto" still picks only medium or high.
 XHIGH_STAGES = ("plan", "review")
-XHIGH_MODEL = "claude-opus-5-5"
+XHIGH_MODEL = "claude-opus-5-6"
 DECISIONS = ("decision-1", "decision-2")
 FIELDS = {"backend", "model", "effort", "decision"}
 MAX_PAYLOAD = 22000  # base64 characters (~16 KB of JSON)

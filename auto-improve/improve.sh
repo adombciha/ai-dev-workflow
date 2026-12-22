@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # auto-improve: one autonomous improvement PR per run, using `claude -p` on the claude.ai subscription.
-#   1. plan    — Opus 5.5 (high), read-only: picks ONE task (or hunts a bug) and rates it easy/medium/hard
+#   1. plan    — Opus 5.6 (high), read-only: picks ONE task (or hunts a bug) and rates it easy/medium/hard
 #   2. execute — model chosen by difficulty (see pick_executor); TDD + commit
 #   3. script  — independent test run, push auto/<ts>, open PR
 #   4. merge   — automatically when automerge_blockers finds nothing; otherwise the PR waits for a human
@@ -22,9 +22,9 @@ export HINDSIGHT_CONFIG="$(cd "$(dirname "$0")" && pwd)/hindsight-off.json"
 export TE_DISABLE=1
 PLUGINS_OFF='{"enabledPlugins":{"context-mode@context-mode":false,"tokeneconomizer@tokeneconomizer":false,"impeccable@impeccable":false}}'
 
-PLAN_MODEL="claude-opus-5-5"; PLAN_EFFORT="high"
-REVIEW_MODEL="claude-opus-5-5"; REVIEW_EFFORT="high" # adversarial AI review before any auto-merge
-COORD_MODEL="claude-opus-5-5"; COORD_EFFORT="high" # product lead: steers direction via issues after every PR
+PLAN_MODEL="claude-opus-5-6"; PLAN_EFFORT="high"
+REVIEW_MODEL="claude-opus-5-6"; REVIEW_EFFORT="high" # adversarial AI review before any auto-merge
+COORD_MODEL="claude-opus-5-6"; COORD_EFFORT="high" # product lead: steers direction via issues after every PR
 TRANSLATE_MODEL="claude-haiku-5-5"; TRANSLATE_EFFORT="medium" # syncs README_<lang>.md from README.md (user, 2026-12-05)
 MAX_OPEN_COORD_ISSUES=5 # the coordinator may open new issues only while fewer [協調者] issues are open
 IDEAS_EVERY_RUNS=20 # feature brainstorm + issue consolidation every N model-using runs per repo (owner, 2026-12-20)
@@ -34,9 +34,9 @@ CONVERGE_AFTER=3 # planner NO_CHANGE answers in a row (each probing other module
 MAX_RUNS_PER_DAY=9 # per repo (user, 2026-12-06: repos no longer share the cap); only runs that reach a model count
 pick_executor() { # <difficulty> -> sets EXEC_MODEL / EXEC_EFFORT (never Fable)
   case "$1" in
-    easy)   EXEC_MODEL="claude-sonnet-5-5"; EXEC_EFFORT="medium" ;;
-    medium) EXEC_MODEL="claude-sonnet-5-5"; EXEC_EFFORT="high" ;;
-    hard)   EXEC_MODEL="claude-opus-5-5";   EXEC_EFFORT="high" ;;
+    easy)   EXEC_MODEL="claude-sonnet-5-6"; EXEC_EFFORT="medium" ;;
+    medium) EXEC_MODEL="claude-sonnet-5-6"; EXEC_EFFORT="high" ;;
+    hard)   EXEC_MODEL="claude-opus-5-6";   EXEC_EFFORT="high" ;;
     *) return 1 ;;
   esac
 }
@@ -58,7 +58,7 @@ pick_roles() { # <difficulty> <coder: claude|agy> -> CODER / TESTER = (backend m
   fi
   local left; left="$(agy_weekly_left)"
   if [ -n "$left" ] && [ "$left" -lt "$AGY_MIN_WEEKLY" ]; then # keep runs going on Claude until the weekly reset
-    local other="claude-opus-5-5"; [ "$EXEC_MODEL" = claude-opus-5-5 ] && other="claude-sonnet-5-5"
+    local other="claude-opus-5-6"; [ "$EXEC_MODEL" = claude-opus-5-6 ] && other="claude-sonnet-5-6"
     CODER=(claude "$EXEC_MODEL" "$EXEC_EFFORT"); TESTER=(claude "$other" "$EXEC_EFFORT") # tests by another model
     echo "== agy Gemini weekly quota ${left}% < ${AGY_MIN_WEEKLY}%: coder and tester run on Claude"
   fi

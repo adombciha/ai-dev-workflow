@@ -31,22 +31,22 @@ assert not errors, errors
 assert sc.resolve(config, "exec") == ("agy", "gemini-4-neon", "high", "-")
 config, errors = check("docs", pick("claude", "claude-haiku-5-5", "low"))
 assert not errors and sc.resolve(config, "docs") == ("claude", "claude-haiku-5-5", "low", "-")
-config, errors = check("review", pick("claude", "claude-opus-5-5", "auto"))
-assert not errors and sc.resolve(config, "review") == ("claude", "claude-opus-5-5", "auto", "decision-1")
+config, errors = check("review", pick("claude", "claude-opus-5-6", "auto"))
+assert not errors and sc.resolve(config, "review") == ("claude", "claude-opus-5-6", "auto", "decision-1")
 assert not check("plan", pick("agy", "gemini-4-neon", "high"))[1]  # read-only agy proven 2026-12-19
 
 # Opus xhigh: plan and review only (owner, 2026-12-20: 「只開放規劃或審查」)
 for stage in sc.XHIGH_STAGES:
-    config, errors = check(stage, pick("claude", "claude-opus-5-5", "xhigh"))
-    assert not errors and sc.resolve(config, stage) == ("claude", "claude-opus-5-5", "xhigh", "-"), (stage, errors)
-    assert sc.catalog()["stages"][stage]["claude"]["models"]["claude-opus-5-5"][-2:] == ["xhigh", "auto"], stage
+    config, errors = check(stage, pick("claude", "claude-opus-5-6", "xhigh"))
+    assert not errors and sc.resolve(config, stage) == ("claude", "claude-opus-5-6", "xhigh", "-"), (stage, errors)
+    assert sc.catalog()["stages"][stage]["claude"]["models"]["claude-opus-5-6"][-2:] == ["xhigh", "auto"], stage
 for stage in set(sc.STAGES) - set(sc.XHIGH_STAGES):
-    assert check(stage, pick("claude", "claude-opus-5-5", "xhigh"))[1], stage
-    assert "xhigh" not in sc.catalog()["stages"][stage]["claude"]["models"]["claude-opus-5-5"], stage
-for stage, choice in (("plan", pick("claude", "claude-sonnet-5-5", "xhigh")), ("plan", pick("agy", "gemini-4-neon", "xhigh")),
+    assert check(stage, pick("claude", "claude-opus-5-6", "xhigh"))[1], stage
+    assert "xhigh" not in sc.catalog()["stages"][stage]["claude"]["models"]["claude-opus-5-6"], stage
+for stage, choice in (("plan", pick("claude", "claude-sonnet-5-6", "xhigh")), ("plan", pick("agy", "gemini-4-neon", "xhigh")),
                       ("review", pick("agy", "gemini-4-neon", "xhigh"))):
     assert check(stage, choice)[1], (stage, choice)
-assert "xhigh" not in sc.CLAUDE_MODELS["claude-opus-5-5"], "the shared list is not changed in place"
+assert "xhigh" not in sc.CLAUDE_MODELS["claude-opus-5-6"], "the shared list is not changed in place"
 sc.AGY_READ_ONLY_PROVEN = False  # the switch still works
 assert check("review", pick("agy", "gemini-4-neon", "high"))[1]
 assert sc.catalog()["stages"]["plan"]["agy"]["enabled"] is False
@@ -57,30 +57,30 @@ assert sc.resolve(check("tester", pick("agy", "gemini-helium", "medium"))[0], "t
 # refused: owner rules, the review floor, not-yet-enabled options, unknown names
 refused = [
     ("exec", pick("claude", "claude-fable-5-2", "high")),
-    ("exec", pick("claude", "claude-opus-5-5", "xhigh")),
+    ("exec", pick("claude", "claude-opus-5-6", "xhigh")),
     ("exec", pick("agy", "gemini-4-carbon", "high")),
-    ("exec", pick("agy", "claude-opus-5-5", "high")),
-    ("review", pick("claude", "claude-sonnet-5-5", "high")),
-    ("review", pick("claude", "claude-opus-5-5", "low")),
+    ("exec", pick("agy", "claude-opus-5-6", "high")),
+    ("review", pick("claude", "claude-sonnet-5-6", "high")),
+    ("review", pick("claude", "claude-opus-5-6", "low")),
     ("review", pick("agy", "gemini-4-neon", "medium")),
     ("review", pick("agy", "gemini-4-hydrogen", "high")),
     ("exec", pick("gpt", "gpt-5", "high")),
     ("exec", pick("ollama")),
-    ("deploy", pick("claude", "claude-opus-5-5", "high")),
-    ("exec", pick("claude", "claude-opus-5-5", "auto", "decision-2")),  # not calibrated yet
-    ("exec", pick("claude", "claude-opus-5-5", "high", "decision-1")),  # decision only with auto
+    ("deploy", pick("claude", "claude-opus-5-6", "high")),
+    ("exec", pick("claude", "claude-opus-5-6", "auto", "decision-2")),  # not calibrated yet
+    ("exec", pick("claude", "claude-opus-5-6", "high", "decision-1")),  # decision only with auto
     ("exec", pick("claude", "x; rm -rf ~", "high")),
-    ("exec", {**pick("claude", "claude-opus-5-5", "high"), "extra": "1"}),
+    ("exec", {**pick("claude", "claude-opus-5-6", "high"), "extra": "1"}),
     ("exec", "claude"),
 ]
 for stage, choice in refused:
     assert check(stage, choice)[1], (stage, choice)
 assert sc.validate({"stages": {}, "other": 1})[1]
 # wrong JSON types are refused, never a crash (review #6)
-for bad in (["claude-opus-5-5"], {}, 5, None):
+for bad in (["claude-opus-5-6"], {}, 5, None):
     assert check("exec", pick("claude", bad, "high"))[1], bad
-    assert check("exec", pick("claude", "claude-opus-5-5", bad))[1], bad
-assert check("exec", pick("claude", "claude-opus-5-5", "auto", ["decision-1"]))[1]
+    assert check("exec", pick("claude", "claude-opus-5-6", bad))[1], bad
+assert check("exec", pick("claude", "claude-opus-5-6", "auto", ["decision-1"]))[1]
 assert sc.validate([])[1]
 
 # the catalog says why an option is off
@@ -90,7 +90,7 @@ assert cat["backends"]["ollama"]["enabled"] is False
 assert cat["decisions"]["decision-2"] == {"enabled": False, "why": "尚未校準"}
 assert cat["stages"]["plan"]["agy"]["enabled"] is True
 assert cat["stages"]["exec"]["agy"]["enabled"] is True
-assert cat["stages"]["review"]["claude"]["models"] == {"claude-opus-5-5": ["medium", "high", "xhigh", "auto"]}
+assert cat["stages"]["review"]["claude"]["models"] == {"claude-opus-5-6": ["medium", "high", "xhigh", "auto"]}
 
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "stage-models.json"
@@ -120,13 +120,13 @@ with tempfile.TemporaryDirectory() as tmp:
         return base64.b64encode(json.dumps(obj).encode()).decode()
 
     # set writes atomically; show reports the coder/tester same-family warning but still saves
-    same = {"stages": {"exec": pick("claude", "claude-sonnet-5-5", "high"),
+    same = {"stages": {"exec": pick("claude", "claude-sonnet-5-6", "high"),
                        "tester": pick("claude", "claude-haiku-5-5", "medium")}}
     done = cli("set", b64(same))
     assert done.returncode == 0 and done.stdout.strip() == "ok", done
     shown = json.loads(cli("show").stdout)
     assert shown["same_family_warning"] is True and shown["config"]["stages"]["tester"]["model"] == "claude-haiku-5-5"
-    assert cli("resolve", "exec").stdout.split() == ["claude", "claude-sonnet-5-5", "high", "-"]
+    assert cli("resolve", "exec").stdout.split() == ["claude", "claude-sonnet-5-6", "high", "-"]
 
     # saving "all defaults" is a valid file, not a broken one (review #2)
     assert cli("set", b64({"version": 1, "stages": {}})).stdout.strip() == "ok"
@@ -153,7 +153,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert path.read_bytes() == before
     assert cli("resolve", "deploy").returncode == 2
     lines = cli("all").stdout.splitlines()
-    assert lines[0] == "plan default - - -" and lines[1] == "exec claude claude-sonnet-5-5 high -" and len(lines) == 7
+    assert lines[0] == "plan default - - -" and lines[1] == "exec claude claude-sonnet-5-6 high -" and len(lines) == 7
     path.write_text("{broken")
     lines = cli("all").stdout.splitlines()
     assert lines[0].startswith("warning ") and lines[1:] == [f"{s} default - - -" for s in sc.STAGES]

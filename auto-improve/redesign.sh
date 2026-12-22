@@ -42,7 +42,7 @@ case "$ENGINE" in
     MODEL="${REDESIGN_MODEL:-gemini-4-neon-high}"
     IMPECCABLE_HOWTO="skill folder ~/.gemini/config/skills/impeccable: read its SKILL.md first, then the reference file of each command you use" ;;
   claude)
-    MODEL="${REDESIGN_MODEL:-claude-opus-5-5}"; EFFORT=high # never xhigh or Fable (owner rule)
+    MODEL="${REDESIGN_MODEL:-claude-opus-5-6}"; EFFORT=high # never xhigh or Fable (owner rule)
     IMPECCABLE_HOWTO="Skill tool, skill name impeccable:impeccable (pass the command and target as its argument, e.g. \"critique the results page\")" ;;
   *) echo '{"status":"error","detail":"usage: redesign.sh <destiny-calculator|stockMCP> [agy|claude]"}'; exit 2 ;;
 esac
