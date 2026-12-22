@@ -231,12 +231,12 @@ if [ "$MODE" = stagecfg ]; then
   pin exec agy gemini-4-neon high -
   got="$(FAKE_AGY_LEFT=5 run_improve)"
   [[ "$got" == *"實作 設定 agy gemini-4-neon，但 Gemini 週額度剩 5%，改用預設"* ]] || { echo "quota fallback: $got"; exit 1; }
-  [[ "$got" == *'"status": "dry_run"'* && "$got" == *"實作 claude-sonnet-5-5/medium"* ]] || { echo "quota run: $got"; exit 1; }
+  [[ "$got" == *'"status": "dry_run"'* && "$got" == *"實作 claude-sonnet-5-6/medium"* ]] || { echo "quota run: $got"; exit 1; }
   grep -q "^agy gemini-4-neon" "$FAKE/cli-args" && { echo "agy ran although its quota was low"; exit 1; }
   rm -f "$FAKE/cli-args"
-  pin exec agy gemini-4-neon high - docs claude claude-haiku-5-5 low - review claude claude-opus-5-5 auto decision-1
+  pin exec agy gemini-4-neon high - docs claude claude-haiku-5-5 low - review claude claude-opus-5-6 auto decision-1
 elif [ "$MODE" = stagefail ]; then
-  pin exec agy gemini-4-neon high - review claude claude-opus-5-5 auto decision-1
+  pin exec agy gemini-4-neon high - review claude claude-opus-5-6 auto decision-1
   export FAKE_DECISION_FAIL=1 # auto effort without Decision: the stage's default effort
 elif [ "$MODE" = agyreadonly ]; then
   python3 - "$HERE" <<'PY' # the settings page cannot offer this until stage_config.py says so: check that first
@@ -289,7 +289,7 @@ if mode in ("privacy", "checkfail"):
 destiny = s["repo"] == "destiny-calculator"
 assert s["status"] == "dry_run", s
 assert s["detail"].startswith("test: smoke run"), s
-assert "claude-sonnet-5-5/medium" in s["detail"], s   # easy -> Sonnet 5.5 medium
+assert "claude-sonnet-5-6/medium" in s["detail"], s   # easy -> Sonnet 5.6 medium
 preview = open(s["log"].replace(".log", ".pr-preview.md")).read()
 assert "## 為什麼" in preview and "獨立測試：" in preview, preview
 notes = open(s["log"].replace(".log", ".notes-preview.md"), encoding="utf-8").read()
@@ -314,29 +314,29 @@ elif mode == "readme":
 elif mode == "notrans":
     assert "翻譯版" in s["detail"] and "沒有同步" in s["detail"], s
 elif mode == "testerbug":
-    assert "實作者據此修正" in preview and "== fix: claude-sonnet-5-5/medium" in log, preview
+    assert "實作者據此修正" in preview and "== fix: claude-sonnet-5-6/medium" in log, preview
     assert s["detail"].endswith(merge_ok), s
 elif mode == "testwrong":
     assert "已撤下測試者的測試" in preview, preview
     assert s["detail"].endswith(merge_ok), s
 elif mode == "agycoder":
-    assert "實作 agy gemini-4-neon-medium" in s["detail"] and "測試 claude-sonnet-5-5/medium" in s["detail"], s
+    assert "實作 agy gemini-4-neon-medium" in s["detail"] and "測試 claude-sonnet-5-6/medium" in s["detail"], s
     assert "== exec: agy gemini-4-neon-medium" in log and "TESTED: smoke tests by claude" in preview, preview
     assert s["detail"].endswith(merge_ok), s
 elif mode == "stagecfg":
     assert "== exec: agy gemini-4-neon-high" in log and "實作 依設定用 agy gemini-4-neon-high" in s["detail"], s
-    assert "測試 claude-sonnet-5-5/medium" in s["detail"], s  # the default tester stays the other family
+    assert "測試 claude-sonnet-5-6/medium" in s["detail"], s  # the default tester stays the other family
     assert "== docs: claude-haiku-5-5/low" in log, "the mid-run settings change reached this run"
-    assert "== review effort medium: smoke fake decision" in log and "== review: claude-opus-5-5/medium" in log, log
+    assert "== review effort medium: smoke fake decision" in log and "== review: claude-opus-5-6/medium" in log, log
     assert "實作 依設定用 agy gemini-4-neon-high" in preview, preview
     ran = open(f"{fake}/cli-args").read().splitlines()  # what the fake CLIs were really given
     assert "agy gemini-4-neon-high" in ran and "claude claude-haiku-5-5/low" in ran, ran
-    assert "claude claude-opus-5-5/medium" in ran, ran  # the review, at the effort Decision picked
+    assert "claude claude-opus-5-6/medium" in ran, ran  # the review, at the effort Decision picked
 elif mode == "stagefail":
-    assert "實作 agy gemini-4-neon-high 沒跑起來，改用預設 claude-sonnet-5-5/medium" in s["detail"], s
-    assert "== exec: claude-sonnet-5-5/medium" in log and "實作 claude-sonnet-5-5/medium" in s["detail"], s
+    assert "實作 agy gemini-4-neon-high 沒跑起來，改用預設 claude-sonnet-5-6/medium" in s["detail"], s
+    assert "== exec: claude-sonnet-5-6/medium" in log and "實作 claude-sonnet-5-6/medium" in s["detail"], s
     assert "測試 agy gemini-helium-high" in s["detail"], s  # the default tester switched back to the other family
-    assert "== review: claude-opus-5-5/high" in log, "auto effort without Decision must keep the default"
+    assert "== review: claude-opus-5-6/high" in log, "auto effort without Decision must keep the default"
 elif mode == "agyreadonly":
     for stage in ("plan", "review", "coord"):
         assert f"== {stage}: agy gemini-4-neon-high" in log, stage
@@ -349,7 +349,7 @@ elif mode == "reject":
 else:
     assert not destiny or "skipped" not in preview, "gitignored data (ephemeris) was not copied into the worktree: " + preview
     assert "TESTED: smoke tests by agy" in preview and "測試 agy gemini-helium-high" in s["detail"], preview
-    assert "規劃 claude-opus-5-5/" in s["detail"] and "依設定" not in s["detail"] and "stage config" not in log, s
+    assert "規劃 claude-opus-5-6/" in s["detail"] and "依設定" not in s["detail"] and "stage config" not in log, s
     assert s["detail"].endswith(merge_ok), s
 print(f"smoke test OK ({mode or 'default'})")
 EOF
