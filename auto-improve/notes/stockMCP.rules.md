@@ -1,0 +1,1 @@
+- Order (maintainer, 2026-12-25): while issue #73 (daily price update from `MI_INDEX`) is open and has no open PR, it is the next task, before #72, #42, #62 and #43. If it does not fit one small PR, split it: plan the first part now and say what is left. This line has no effect once #73 is closed.
