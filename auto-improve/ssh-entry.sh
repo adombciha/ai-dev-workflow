@@ -6,14 +6,14 @@ set -euo pipefail
 case "${SSH_ORIGINAL_COMMAND:-}" in
   status | *" status" | *";status") exec "$(dirname "$0")/status.sh" ;;
 esac
-# Per-stage model settings page (owner, 2026-12-19): "stage-config show" or "stage-config set <base64 JSON>".
-# stage_config.py checks the settings against its allow-list; the payload may hold base64 characters only
-# (its length cap is in stage_config.py: a bounded {1,N} here makes bash's regex crawl).
+# Per-stage model settings page (owner, 2026-12-19): "stage-config show" or "stage-config set <base64 JSON> <csrf>".
+# stage_config.py verifies the CSRF token and checks the settings against its allow-list; the payload may hold base64
+# characters only (its length cap is in stage_config.py: a bounded {1,N} here makes bash's regex crawl).
 case "${SSH_ORIGINAL_COMMAND:-}" in
   *"stage-config show") exec python3 -I "$(dirname "$0")/stage_config.py" show ;;
 esac
-if [[ "${SSH_ORIGINAL_COMMAND:-}" =~ (^|[[:space:]\;])stage-config\ set\ ([A-Za-z0-9+/=]+)$ ]]; then
-  exec python3 -I "$(dirname "$0")/stage_config.py" set "${BASH_REMATCH[2]}"
+if [[ "${SSH_ORIGINAL_COMMAND:-}" =~ (^|[[:space:]\;])stage-config\ set\ ([A-Za-z0-9+/=]+)\ ([0-9a-f]+\.[0-9a-f]+\.[0-9a-f]+)$ ]]; then
+  exec python3 -I "$(dirname "$0")/stage_config.py" set-web "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
 fi
 # Manual-only UI redesign (owner, 2026-12-16): "redesign <repo> <agy|claude>"; never merges, see redesign.sh.
 for repo in destiny-calculator stockMCP; do
@@ -28,5 +28,5 @@ for repo in destiny-calculator stockMCP multi-agents gitMCPApplication video-dub
     *"improve $repo") exec "$(dirname "$0")/improve.sh" "$repo" ;;
   esac
 done
-echo '{"status":"error","detail":"command not allowed; send: improve <destiny-calculator|stockMCP|multi-agents|gitMCPApplication|video-dubbing>, redesign <destiny-calculator|stockMCP> <agy|claude>, stage-config show|set <base64>, or status"}'
+echo '{"status":"error","detail":"command not allowed; send: improve <destiny-calculator|stockMCP|multi-agents|gitMCPApplication|video-dubbing>, redesign <destiny-calculator|stockMCP> <agy|claude>, stage-config show|set <base64> <csrf>, or status"}'
 exit 1

@@ -51,7 +51,7 @@ n8n 排程（每 10 分鐘）→ SSH → improve.sh <repo>，5 個 repo 依序�
 - **知道什麼時候該停**：規劃者只接受「會影響使用者」的工作（open issue、roadmap、能重現的 bug），不做純重構或美化。連續 3 次回答「沒有值得做的事」，該 repo 就標記為收斂、不再執行，避免為了產出而硬改。
 - **每個 repo 有自己的長期記憶**：研究筆記記錄每次探查過哪些模組、發現什麼；規則檔記錄驗證過的教訓，規劃、實作、審查三個角色都必須讀。
 - **成本控制**：只用 Claude Max 訂閱，不用按量計費的 API。實測規劃階段占了 Claude 用量的 49%，所以當待辦全是已寫明原因和修法的 issue 時，規劃改用較低的 effort，並以 PR 品質決定要不要保留這個做法。
-- **各階段模型不必改腳本**：`http://localhost:5678/webhook/pipeline-models` 這個頁面（n8n workflow，`n8n/stageModels.json`）可以替每個階段選模型和思考程度，或選 auto 交給 Gemini Decision 決定 medium 或 high。改動從下一輪生效。指定的模型沒跑起來時會改用預設重跑一次，PR 頁尾會註明。頁面只列出允許清單裡的模型（不含 Fable、Gemini Carbon；xhigh 只有規劃與 AI 審查的 Opus 可以選；AI 審查只能選 Opus 或 Gemini Neon），每次儲存 `stage_config.py` 會再檢查一次。沒設定時，每個階段都維持預設。
+- **各階段模型不必改腳本**：`http://localhost:5678/webhook/pipeline-models` 這個頁面（n8n workflow，`n8n/stageModels.json`）可以替每個階段選模型和思考程度，或選 auto 交給 Gemini Decision 決定 medium 或 high。改動從下一輪生效。指定的模型沒跑起來時會改用預設重跑一次，PR 頁尾會註明。頁面只列出允許清單裡的模型（不含 Fable、Gemini Carbon；xhigh 只有規劃與 AI 審查的 Opus 與 Gemini Neon 可以選；AI 審查只能選 Opus 或 Gemini Neon），儲存時會驗證短時效簽章 CSRF token（`stage_config.py`，金鑰存放在 repo 外的 `~/.cache/auto-improve/`）並將 webhook CORS 鎖定為本機，每次儲存 `stage_config.py` 也會再檢查一次。沒設定時，每個階段都維持預設。
 - **安全**：每次都在獨立的 Git worktree 執行；Gemini agent 用 deny 規則禁止 push、gh、curl/ssh、sudo、docker；規劃明文禁止修改 CI、secrets、依賴套件，也不准為了讓指標變好看去調參數或放寬測試。
 - **只有一條發布的路**：pipeline 要貼到 GitHub 的東西（pull request、審查留言、協調者開的 issue 和留言）全部經過 `auto-improve/gh-post`。公開 repo 會先在本機掃描標題、說明、commit 訊息和 diff 新增的行（base 分支上已經公開的內容不重複檢查） 有沒有個人資料（家目錄路徑、email、token），再請 Gemini Decision 複查；任一邊找到，或檢查沒有結論（本機掃描無法執行、看不懂 Decision 的回答），就不 push，分支留在本機給維護者檢查。審查留言被擋時，改貼一句簡短說明，全文留在本機日誌。連不上 Decision 時只靠本機掃描決定，PR 最後會加一行註明（issue 和留言不加）。離線檢查：`python3 -I auto-improve/test_gh_post.py`。
 

@@ -3,9 +3,12 @@
 import base64
 import json
 import os
+import re
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -35,18 +38,26 @@ config, errors = check("review", pick("claude", "claude-opus-5-6", "auto"))
 assert not errors and sc.resolve(config, "review") == ("claude", "claude-opus-5-6", "auto", "decision-1")
 assert not check("plan", pick("agy", "gemini-4-neon", "high"))[1]  # read-only agy proven 2026-12-19
 
-# Opus xhigh: plan and review only (owner, 2026-12-20: 「只開放規劃或審查」)
+# Opus and Gemini Neon xhigh: plan and review only (owner, 2026-12-20 / 2026-12-26: 「只開放規劃或審查」)
 for stage in sc.XHIGH_STAGES:
-    config, errors = check(stage, pick("claude", "claude-opus-5-6", "xhigh"))
-    assert not errors and sc.resolve(config, stage) == ("claude", "claude-opus-5-6", "xhigh", "-"), (stage, errors)
+    for backend, model in sc.XHIGH_MODELS.items():
+        config, errors = check(stage, pick(backend, model, "xhigh"))
+        assert not errors and sc.resolve(config, stage) == (backend, model, "xhigh", "-"), (stage, backend, errors)
     assert sc.catalog()["stages"][stage]["claude"]["models"]["claude-opus-5-6"][-2:] == ["xhigh", "auto"], stage
+assert sc.catalog()["stages"]["plan"]["agy"]["models"]["gemini-4-neon"][-2:] == ["xhigh", "auto"]
+assert sc.catalog()["stages"]["review"]["agy"]["models"]["gemini-4-neon"] == ["high", "xhigh"]
 for stage in set(sc.STAGES) - set(sc.XHIGH_STAGES):
-    assert check(stage, pick("claude", "claude-opus-5-6", "xhigh"))[1], stage
-    assert "xhigh" not in sc.catalog()["stages"][stage]["claude"]["models"]["claude-opus-5-6"], stage
-for stage, choice in (("plan", pick("claude", "claude-sonnet-5-6", "xhigh")), ("plan", pick("agy", "gemini-4-neon", "xhigh")),
-                      ("review", pick("agy", "gemini-4-neon", "xhigh"))):
+    for backend, model in sc.XHIGH_MODELS.items():
+        assert check(stage, pick(backend, model, "xhigh"))[1], (stage, backend)
+        assert "xhigh" not in sc.catalog()["stages"][stage][backend]["models"][model], (stage, backend)
+for stage, choice in (("plan", pick("claude", "claude-sonnet-5-6", "xhigh")),
+                      ("plan", pick("agy", "gemini-helium", "xhigh")),
+                      ("plan", pick("agy", "gemini-4-hydrogen", "xhigh")),
+                      ("review", pick("agy", "gemini-helium", "xhigh"))):
     assert check(stage, choice)[1], (stage, choice)
 assert "xhigh" not in sc.CLAUDE_MODELS["claude-opus-5-6"], "the shared list is not changed in place"
+assert "xhigh" not in sc.AGY_MODELS["gemini-4-neon"], "the shared list is not changed in place"
+assert "xhigh" not in sc.REVIEW_MODELS["agy"]["gemini-4-neon"], "the shared list is not changed in place"
 sc.AGY_READ_ONLY_PROVEN = False  # the switch still works
 assert check("review", pick("agy", "gemini-4-neon", "high"))[1]
 assert sc.catalog()["stages"]["plan"]["agy"]["enabled"] is False
@@ -158,19 +169,110 @@ with tempfile.TemporaryDirectory() as tmp:
     lines = cli("all").stdout.splitlines()
     assert lines[0].startswith("warning ") and lines[1:] == [f"{s} default - - -" for s in sc.STAGES]
 
-    # the SSH forced command n8n uses: only "stage-config show" and "stage-config set <base64>" get through
+    # CSRF unit & CLI checks (key stays isolated inside tmp via STAGE_CONFIG)
+    key_path = Path(tmp) / ".stage-csrf.key"
+    old_stage_cfg = os.environ.get("STAGE_CONFIG")
+    old_csrf_key = os.environ.pop("STAGE_CSRF_KEY", None)
+    os.environ["STAGE_CONFIG"] = str(path)
+    try:
+        key_path.unlink(missing_ok=True)
+        assert not key_path.exists()
+        assert sc.verify_csrf("1.2.3") != ""
+        assert not key_path.exists(), "verify_csrf must never create the key file"
+        t0 = 1_700_000_000
+        tok = sc.issue_csrf(now=t0)
+        assert re.fullmatch(r"[0-9a-f]{1,16}\.[0-9a-f]{32}\.[0-9a-f]{64}", tok), tok
+        assert key_path.exists() and stat.S_IMODE(key_path.stat().st_mode) == 0o600
+        assert sc.verify_csrf(tok, now=t0) == ""
+        assert sc.verify_csrf(tok, now=t0 + sc.CSRF_TTL) == ""
+        assert sc.verify_csrf(tok, now=t0 + sc.CSRF_TTL + 1) != ""
+        assert sc.verify_csrf(tok, now=t0 - sc.CSRF_FUTURE_SKEW) == ""
+        assert sc.verify_csrf(tok, now=t0 - sc.CSRF_FUTURE_SKEW - 1) != ""
+        ts_hex, nonce, sig = tok.split(".")
+        tampered_sig = sig[:-1] + ("0" if sig[-1] != "0" else "1")
+        tampered_nonce = nonce[:-1] + ("0" if nonce[-1] != "0" else "1")
+        tampered_ts = format(int(ts_hex, 16) + 1, "x")
+        for bad_tok in ("", "invalid", "a.b", f"{ts_hex}.{nonce}.{sig}.extra",
+                        f"{ts_hex}.{nonce}.{sig.upper()}", f"{tampered_ts}.{nonce}.{sig}",
+                        f"{ts_hex}.{tampered_nonce}.{sig}", f"{ts_hex}.{nonce}.{tampered_sig}"):
+            assert sc.verify_csrf(bad_tok, now=t0) != "", bad_tok
+        # missing key rejects a previously valid token without creating a key
+        key_path.unlink()
+        assert sc.verify_csrf(tok, now=t0) != ""
+        assert not key_path.exists()
+    finally:
+        if old_stage_cfg is None:
+            os.environ.pop("STAGE_CONFIG", None)
+        else:
+            os.environ["STAGE_CONFIG"] = old_stage_cfg
+        if old_csrf_key is not None:
+            os.environ["STAGE_CSRF_KEY"] = old_csrf_key
+
+    # show issues a valid CSRF token and creates the isolated key file with mode 0600
+    shown = json.loads(cli("show").stdout)
+    csrf = shown["csrf"]
+    assert re.fullmatch(r"[0-9a-f]{1,16}\.[0-9a-f]{32}\.[0-9a-f]{64}", csrf), csrf
+    assert key_path.exists() and stat.S_IMODE(key_path.stat().st_mode) == 0o600
+
+    # set-web accepts a valid CSRF token and rejects bad ones with exit code 3
+    web_cfg = b64({"stages": {"docs": pick("claude", "claude-haiku-5-5", "medium")}})
+    done = cli("set-web", web_cfg, csrf)
+    assert done.returncode == 0 and done.stdout.strip() == "ok", done
+    before = path.read_bytes()
+    ts_hex, nonce, sig = csrf.split(".")
+    forged = f"{ts_hex}.{nonce}.{sig[:-1]}{'0' if sig[-1] != '0' else '1'}"
+    for bad_tok in ("", forged, "not-a-token"):
+        done = cli("set-web", b64({"stages": {}}), bad_tok)
+        assert done.returncode == sc.CSRF_EXIT, (bad_tok, done)
+        assert path.read_bytes() == before
+
+    # expired token via set-web also returns CSRF_EXIT
+    os.environ["STAGE_CONFIG"] = str(path)
+    try:
+        old_tok = sc.issue_csrf(now=time.time() - sc.CSRF_TTL - 10)
+    finally:
+        if old_stage_cfg is None:
+            os.environ.pop("STAGE_CONFIG", None)
+        else:
+            os.environ["STAGE_CONFIG"] = old_stage_cfg
+    done = cli("set-web", b64({"stages": {}}), old_tok)
+    assert done.returncode == sc.CSRF_EXIT and path.read_bytes() == before
+
+    # the SSH forced command n8n uses: only "stage-config show" and "stage-config set <base64> <csrf>" get through
     def ssh(command):
         return subprocess.run([str(HERE / "ssh-entry.sh")], env={**env, "SSH_ORIGINAL_COMMAND": command},
                               capture_output=True, text=True, check=False)
 
     path.unlink()
-    assert json.loads(ssh("cd /; stage-config show").stdout)["config"] == {}
+    shown_ssh = json.loads(ssh("cd /; stage-config show").stdout)
+    assert shown_ssh["config"] == {}
+    ssh_csrf = shown_ssh["csrf"]
     good = b64({"stages": {"docs": pick("claude", "claude-haiku-5-5", "low")}})
-    assert ssh(f"cd /; stage-config set {good}").stdout.strip() == "ok"
+    assert ssh(f"cd /; stage-config set {good} {ssh_csrf}").stdout.strip() == "ok"
     before = path.read_bytes()
-    for bad in [f"stage-config set {good};id", f"stage-config set {good} x", "stage-config set a b",
-                f"stage-config set {good}\nid", "stage-config set " + "A" * 22001, "stage-config set $(id)"]:
+    s_ts, s_nonce, s_sig = ssh_csrf.split(".")
+    forged_ssh = f"{s_ts}.{s_nonce}.{s_sig[:-1]}{'0' if s_sig[-1] != '0' else '1'}"
+    wrong_key_path = Path(tmp) / ".wrong-csrf.key"
+    os.environ["STAGE_CSRF_KEY"] = str(wrong_key_path)
+    try:
+        wrong_key_csrf = sc.issue_csrf()
+    finally:
+        if old_csrf_key is None:
+            os.environ.pop("STAGE_CSRF_KEY", None)
+        else:
+            os.environ["STAGE_CSRF_KEY"] = old_csrf_key
+    expired_ssh = old_tok
+    for bad in [f"cd /; stage-config set {good}",
+                f"cd /; stage-config set {good} {forged_ssh}",
+                f"cd /; stage-config set {good} {wrong_key_csrf}",
+                f"cd /; stage-config set {good} {expired_ssh}",
+                f"stage-config set {good} {ssh_csrf};id",
+                f"stage-config set {good} {ssh_csrf} x",
+                "stage-config set a b",
+                f"stage-config set {good} {ssh_csrf}\nid",
+                f"stage-config set " + "A" * 22001 + f" {ssh_csrf}",
+                "stage-config set $(id)"]:
         done = ssh(bad)
-        assert done.returncode != 0 and path.read_bytes() == before, (bad[:40], done.stdout)
+        assert done.returncode != 0 and path.read_bytes() == before, (bad[:40], done.stdout, done.stderr)
 
 print("stage_config: all checks passed")

@@ -15,7 +15,9 @@
         "httpMethod": "GET",
         "path": "pipeline-models",
         "responseMode": "responseNode",
-        "options": {}
+        "options": {
+          "allowedOrigins": "http://localhost:5678,http://127.0.0.1:5678"
+        }
       },
       "webhookId": "5f0c1a10-0000-4000-8000-0000000000a1"
     },
@@ -51,7 +53,7 @@
         0
       ],
       "parameters": {
-        "jsCode": "\nconst STYLE = \":root{color-scheme:light dark}body{margin:24px;font:14px/1.55 system-ui,sans-serif;max-width:900px}h1{font-size:18px;margin:0 0 4px}small{opacity:.7}table{border-collapse:collapse;margin:16px 0;width:100%}td,th{padding:6px 8px;border-bottom:1px solid #8884;text-align:left;vertical-align:top}select{width:100%}.warn{color:#b45309}button{font:inherit;padding:6px 16px}\";\nconst r = $input.first().json;\nconst esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst page = body => `<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><title>Pipeline 各階段模型</title><style>${STYLE}</style></head><body>${body}</body></html>`;\nlet data;\ntry { data = JSON.parse(r.stdout || ''); } catch (e) {\n  return [{json: {html: page(`<h1>讀不到設定</h1><pre>${esc(String(r.stderr || r.stdout || JSON.stringify(r.error || '')).slice(0, 2000))}</pre>`)}}];\n}\nconst NAMES = {plan: '規劃', exec: '實作（含修正）', tester: '獨立測試', docs: '文件', translate: '翻譯', review: 'AI 審查', coord: '協調者'};\nconst DEFAULTS = {\n  plan: 'Opus high，Decision 1 可降到 medium', exec: '規劃者依難度選 Claude 或 Gemini', tester: '和實作不同家族',\n  docs: '跟實作同一個 Claude 模型', translate: 'Haiku medium', review: 'Opus high，Decision 1 可降到 medium', coord: 'Opus high',\n};\nconst FAMILY = {claude: 'Claude（Max 訂閱額度）', agy: 'Gemini（agy 額度）'};\nconst cat = data.catalog, cfg = (data.config && data.config.stages) || {};\nconst decisions = Object.entries(cat.decisions);\nfunction options(stage) {\n  const cur = cfg[stage];\n  const curVal = cur ? [cur.backend, cur.model, cur.effort, cur.decision].join('|') : 'default';\n  let out = `<option value=\"default\"${curVal === 'default' ? ' selected' : ''}>預設（${esc(DEFAULTS[stage])}）</option>`;\n  for (const backend of ['claude', 'agy']) {\n    const b = cat.stages[stage][backend];\n    out += `<optgroup label=\"${esc(FAMILY[backend])}${b.enabled ? '' : '：' + esc(b.why)}\">`;\n    for (const [model, efforts] of Object.entries(b.models)) {\n      for (const effort of efforts) {\n        const variants = effort === 'auto' ? decisions : [['-', {enabled: true, why: ''}]];\n        for (const [d, info] of variants) {\n          const val = [backend, model, effort, d].join('|');\n          const on = b.enabled && info.enabled;\n          const name = backend === 'agy' ? `${model}-${effort}` : `${model} / ${effort}`;\n          const label = effort === 'auto' ? `${name}（${d === 'decision-2' ? 'Decision 2' : 'Decision 1'} 決定思考程度）` : name;\n          out += `<option value=\"${esc(val)}\"${on ? '' : ' disabled'}${val === curVal ? ' selected' : ''}>${esc(label)}${on ? '' : '（' + esc(info.why || b.why) + '）'}</option>`;\n        }\n      }\n    }\n    out += '</optgroup>';\n  }\n  out += `<optgroup label=\"其他\"><option disabled>GPT（Codex）（${esc(cat.backends.gpt.why)}）</option>`\n    + `<option disabled>ollama：交給 multi-agents 挑本機模型（${esc(cat.backends.ollama.why)}）</option></optgroup>`;\n  return out;\n}\nconst rows = Object.keys(NAMES).map(s => `<tr><th>${NAMES[s]}</th><td><select name=\"${s}\">${options(s)}</select></td></tr>`).join('');\nconst warnings = (data.warnings || []).map(w => `<p class=\"warn\">⚠️ ${esc(w)}</p>`).join('')\n  + (data.same_family_warning ? '<p class=\"warn\">⚠️ 實作和獨立測試選了同一家族，測試就不再是另一家模型寫的。</p>' : '');\nreturn [{json: {html: page(`<h1>Pipeline 各階段模型</h1>\n<small>改動從下一輪開始生效（正在跑的那一輪不受影響）。指定的模型沒跑起來時，該階段會改用預設重跑一次，PR 頁尾會註明。</small>\n${warnings}\n<form method=\"post\" action=\"/webhook/pipeline-models\"><table>${rows}</table><button type=\"submit\">儲存</button></form>`)}}];\n"
+        "jsCode": "\nconst STYLE = \":root{color-scheme:light dark}body{margin:24px;font:14px/1.55 system-ui,sans-serif;max-width:900px}h1{font-size:18px;margin:0 0 4px}small{opacity:.7}table{border-collapse:collapse;margin:16px 0;width:100%}td,th{padding:6px 8px;border-bottom:1px solid #8884;text-align:left;vertical-align:top}select{width:100%}.warn{color:#b45309}button{font:inherit;padding:6px 16px}\";\nconst r = $input.first().json;\nconst esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst page = body => `<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><title>Pipeline 各階段模型</title><style>${STYLE}</style></head><body>${body}</body></html>`;\nlet data;\ntry { data = JSON.parse(r.stdout || ''); } catch (e) {\n  return [{json: {html: page(`<h1>讀不到設定</h1><pre>${esc(String(r.stderr || r.stdout || JSON.stringify(r.error || '')).slice(0, 2000))}</pre>`)}}];\n}\nconst NAMES = {plan: '規劃', exec: '實作（含修正）', tester: '獨立測試', docs: '文件', translate: '翻譯', review: 'AI 審查', coord: '協調者'};\nconst DEFAULTS = {\n  plan: 'Opus high，Decision 1 可降到 medium', exec: '規劃者依難度選 Claude 或 Gemini', tester: '和實作不同家族',\n  docs: '跟實作同一個 Claude 模型', translate: 'Haiku medium', review: 'Opus high，Decision 1 可降到 medium', coord: 'Opus high',\n};\nconst FAMILY = {claude: 'Claude（Max 訂閱額度）', agy: 'Gemini（agy 額度）'};\nconst cat = data.catalog, cfg = (data.config && data.config.stages) || {};\nconst decisions = Object.entries(cat.decisions);\nfunction options(stage) {\n  const cur = cfg[stage];\n  const curVal = cur ? [cur.backend, cur.model, cur.effort, cur.decision].join('|') : 'default';\n  let out = `<option value=\"default\"${curVal === 'default' ? ' selected' : ''}>預設（${esc(DEFAULTS[stage])}）</option>`;\n  for (const backend of ['claude', 'agy']) {\n    const b = cat.stages[stage][backend];\n    out += `<optgroup label=\"${esc(FAMILY[backend])}${b.enabled ? '' : '：' + esc(b.why)}\">`;\n    for (const [model, efforts] of Object.entries(b.models)) {\n      for (const effort of efforts) {\n        const variants = effort === 'auto' ? decisions : [['-', {enabled: true, why: ''}]];\n        for (const [d, info] of variants) {\n          const val = [backend, model, effort, d].join('|');\n          const on = b.enabled && info.enabled;\n          const name = backend === 'agy' ? `${model}-${effort}` : `${model} / ${effort}`;\n          const label = effort === 'auto' ? `${name}（${d === 'decision-2' ? 'Decision 2' : 'Decision 1'} 決定思考程度）` : name;\n          out += `<option value=\"${esc(val)}\"${on ? '' : ' disabled'}${val === curVal ? ' selected' : ''}>${esc(label)}${on ? '' : '（' + esc(info.why || b.why) + '）'}</option>`;\n        }\n      }\n    }\n    out += '</optgroup>';\n  }\n  out += `<optgroup label=\"其他\"><option disabled>GPT（Codex）（${esc(cat.backends.gpt.why)}）</option>`\n    + `<option disabled>ollama：交給 multi-agents 挑本機模型（${esc(cat.backends.ollama.why)}）</option></optgroup>`;\n  return out;\n}\nconst rows = Object.keys(NAMES).map(s => `<tr><th>${NAMES[s]}</th><td><select name=\"${s}\">${options(s)}</select></td></tr>`).join('');\nconst warnings = (data.warnings || []).map(w => `<p class=\"warn\">⚠️ ${esc(w)}</p>`).join('')\n  + (data.same_family_warning ? '<p class=\"warn\">⚠️ 實作和獨立測試選了同一家族，測試就不再是另一家模型寫的。</p>' : '');\nreturn [{json: {html: page(`<h1>Pipeline 各階段模型</h1>\n<small>改動從下一輪開始生效（正在跑的那一輪不受影響）。指定的模型沒跑起來時，該階段會改用預設重跑一次，PR 頁尾會註明。</small>\n${warnings}\n<form method=\"post\" action=\"/webhook/pipeline-models\"><input type=\"hidden\" name=\"csrf\" value=\"${esc(data.csrf || '')}\"><table>${rows}</table><button type=\"submit\">儲存</button></form>`)}}];\n"
       }
     },
     {
@@ -72,6 +74,18 @@
               {
                 "name": "Content-Type",
                 "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              },
+              {
+                "name": "Cross-Origin-Resource-Policy",
+                "value": "same-origin"
+              },
+              {
+                "name": "Vary",
+                "value": "Origin"
               }
             ]
           }
@@ -91,7 +105,9 @@
         "httpMethod": "POST",
         "path": "pipeline-models",
         "responseMode": "responseNode",
-        "options": {}
+        "options": {
+          "allowedOrigins": "http://localhost:5678,http://127.0.0.1:5678"
+        }
       },
       "webhookId": "5f0c1a10-0000-4000-8000-0000000000a2"
     },
@@ -101,11 +117,44 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        300,
+        260,
         300
       ],
       "parameters": {
-        "jsCode": "\n// CSRF: only the settings page itself may post. Validation is in stage_config.py (allow-list), not here.\nconst item = $input.first().json;\nconst h = item.headers || {};\nconst OK = ['http://localhost:5678', 'http://127.0.0.1:5678'];\n// n8n serves webhook pages with `Content-Security-Policy: sandbox`, so the browser posts the form\n// with `Origin: null`; then only the referer can show that it came from the settings page.\nconst origin = h.origin === 'null' ? '' : (h.origin || '');\nconst referer = h.referer || '';\nif (!(OK.includes(origin) || (!origin && OK.some(o => referer.startsWith(o + '/'))))) {\n  throw new Error('拒絕：只接受從設定頁送出的表單');\n}\nconst body = item.body || {};\nconst stages = {};\nfor (const s of ['plan', 'exec', 'tester', 'docs', 'translate', 'review', 'coord']) {\n  const v = String(body[s] || 'default');\n  if (v === 'default') continue;\n  const [backend, model, effort, decision] = v.split('|');\n  stages[s] = {backend, model, effort, decision};\n}\nreturn [{json: {b64: Buffer.from(JSON.stringify({version: 1, stages})).toString('base64')}}];\n"
+        "jsCode": "\n// CSRF: n8n serves webhook pages with `Content-Security-Policy: sandbox`, so browsers post the form\n// with `Origin: null` and may omit `Referer`. Reject foreign non-null origins, then verify the\n// form-embedded HMAC CSRF token here (format) and in stage_config.py (signature & TTL).\nconst item = $input.first().json;\nconst h = item.headers || {};\nconst OK = ['http://localhost:5678', 'http://127.0.0.1:5678'];\nconst origin = h.origin || '';\nif (origin && origin !== 'null' && !OK.includes(origin)) {\n  return [{json: {allowed: 'no', status: 403, error: '拒絕：只接受從設定頁送出的表單'}}];\n}\nconst body = item.body || {};\nconst csrf = typeof body.csrf === 'string' ? body.csrf.trim() : '';\nif (!/^[0-9a-f]{1,16}\\.[0-9a-f]{32}\\.[0-9a-f]{64}$/.test(csrf)) {\n  return [{json: {allowed: 'no', status: 403, error: '表單缺少驗證碼或格式不符，請回設定頁重新載入後再儲存。'}}];\n}\nconst stages = {};\nfor (const s of ['plan', 'exec', 'tester', 'docs', 'translate', 'review', 'coord']) {\n  const v = String(body[s] || 'default');\n  if (v === 'default') continue;\n  const [backend, model, effort, decision] = v.split('|');\n  stages[s] = {backend, model, effort, decision};\n}\nreturn [{json: {allowed: 'yes', b64: Buffer.from(JSON.stringify({version: 1, stages})).toString('base64'), csrf}}];\n"
+      }
+    },
+    {
+      "id": "5f0c1a10-0000-4000-8000-000000000010",
+      "name": "來源與驗證碼格式正確？",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "allow-save",
+              "leftValue": "={{ $json.allowed }}",
+              "rightValue": "yes",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
       }
     },
     {
@@ -114,12 +163,12 @@
       "type": "n8n-nodes-base.ssh",
       "typeVersion": 1,
       "position": [
-        600,
-        300
+        780,
+        240
       ],
       "parameters": {
         "authentication": "privateKey",
-        "command": "=stage-config set {{ $json.b64 }}",
+        "command": "=stage-config set {{ $json.b64 }} {{ $json.csrf }}",
         "cwd": "/"
       },
       "credentials": {
@@ -136,11 +185,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        900,
+        1060,
         300
       ],
       "parameters": {
-        "jsCode": "\nconst STYLE = \":root{color-scheme:light dark}body{margin:24px;font:14px/1.55 system-ui,sans-serif;max-width:900px}h1{font-size:18px;margin:0 0 4px}small{opacity:.7}table{border-collapse:collapse;margin:16px 0;width:100%}td,th{padding:6px 8px;border-bottom:1px solid #8884;text-align:left;vertical-align:top}select{width:100%}.warn{color:#b45309}button{font:inherit;padding:6px 16px}\";\nconst r = $input.first().json;\nconst esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst ok = String(r.stdout || '').trim() === 'ok';\nconst msg = ok ? '<h1>已儲存</h1><p>下一輪開始生效。</p>'\n  : `<h1>沒有儲存</h1><p class=\"warn\">${esc(String(r.stderr || r.stdout || r.error || '未知的錯誤').slice(0, 1000))}</p>`;\nreturn [{json: {html: `<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><title>Pipeline 各階段模型</title><style>${STYLE}</style></head><body>${msg}<p><a href=\"/webhook/pipeline-models\">回設定頁</a></p></body></html>`}}];\n"
+        "jsCode": "\nconst STYLE = \":root{color-scheme:light dark}body{margin:24px;font:14px/1.55 system-ui,sans-serif;max-width:900px}h1{font-size:18px;margin:0 0 4px}small{opacity:.7}table{border-collapse:collapse;margin:16px 0;width:100%}td,th{padding:6px 8px;border-bottom:1px solid #8884;text-align:left;vertical-align:top}select{width:100%}.warn{color:#b45309}button{font:inherit;padding:6px 16px}\";\nconst r = $input.first().json;\nconst esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst ok = !r.status && String(r.stdout || '').trim() === 'ok';\nconst status = ok ? 200 : (Number(r.status) || (r.code === 3 ? 403 : r.code === 2 ? 400 : 500));\nconst errText = r.error && typeof r.error === 'object' ? (r.error.message || JSON.stringify(r.error)) : r.error;\nconst msg = ok\n  ? '<h1>已儲存</h1><p>下一輪開始生效。</p>'\n  : `<h1>沒有儲存</h1><p class=\"warn\">${esc(String(r.stderr || r.stdout || errText || '未知的錯誤').slice(0, 1000))}</p>`;\nreturn [{json: {status, html: `<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><title>Pipeline 各階段模型</title><style>${STYLE}</style></head><body>${msg}<p><a href=\"/webhook/pipeline-models\">回設定頁</a></p></body></html>`}}];\n"
       }
     },
     {
@@ -149,18 +198,23 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        1200,
+        1340,
         300
       ],
       "parameters": {
         "respondWith": "text",
         "responseBody": "={{ $json.html }}",
         "options": {
+          "responseCode": "={{ $json.status }}",
           "responseHeaders": {
             "entries": [
               {
                 "name": "Content-Type",
                 "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
               }
             ]
           }
@@ -217,7 +271,25 @@
       "main": [
         [
           {
+            "node": "來源與驗證碼格式正確？",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "來源與驗證碼格式正確？": {
+      "main": [
+        [
+          {
             "node": "SSH stage-config set",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "產生結果頁",
             "type": "main",
             "index": 0
           }
