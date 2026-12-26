@@ -22,6 +22,8 @@ export HINDSIGHT_CONFIG="$(cd "$(dirname "$0")" && pwd)/hindsight-off.json"
 export TE_DISABLE=1
 PLUGINS_OFF='{"enabledPlugins":{"context-mode@context-mode":false,"tokeneconomizer@tokeneconomizer":false,"impeccable@impeccable":false}}'
 
+CLAUDE_ENABLED="${CLAUDE_ENABLED:-0}" # owner cancelled Claude subscription (2026-12-26); set 1 to re-enable Claude
+export CLAUDE_ENABLED # propagate to stage_config.py
 PLAN_MODEL="claude-opus-5-6"; PLAN_EFFORT="high"
 REVIEW_MODEL="claude-opus-5-6"; REVIEW_EFFORT="high" # adversarial AI review before any auto-merge
 COORD_MODEL="claude-opus-5-6"; COORD_EFFORT="high" # product lead: steers direction via issues after every PR
@@ -51,6 +53,10 @@ pick_roles() { # <difficulty> <coder: claude|agy> -> CODER / TESTER = (backend m
     medium) agy_coder="gemini-4-neon-high";   agy_tester="gemini-4-neon-medium" ;;
     hard)   agy_coder="gemini-4-neon-high";   agy_tester="gemini-4-neon-high" ;;
   esac
+  if [ "$CLAUDE_ENABLED" != 1 ]; then
+    CODER=(agy "$agy_coder" -); TESTER=(agy "$agy_tester" -)
+    return 0
+  fi
   if [ "$2" = agy ]; then
     CODER=(agy "$agy_coder" -); TESTER=(claude "$EXEC_MODEL" "$EXEC_EFFORT")
   else
@@ -87,7 +93,7 @@ apply_choice() { # <stage> <backend> <model> <effort> (this run's default) -> PI
   DEF[$stage]="$2 $3 $4"; PICK[$stage]="$2 $3 $4"
   read -r b m e d <<<"${STAGE_SET[$stage]:-default - - -}"
   if [ "$b" = default ]; then return 0; fi
-  if [ "$b" = agy ]; then
+  if [ "$b" = agy ] && [ "$CLAUDE_ENABLED" = 1 ]; then
     left="$(agy_weekly_left)"
     if [ -n "$left" ] && [ "$left" -lt "$AGY_MIN_WEEKLY" ]; then
       stage_note "${STAGE_ZH[$stage]} 設定 agy $m，但 Gemini 週額度剩 ${left}%，改用預設"; return 0
@@ -242,6 +248,13 @@ exec 9>"$STATE/lock"
 if ! flock -n 9; then summary skipped "" "another auto-improve run is in progress"; exit 0; fi
 if [ "${DRY_RUN:-0}" != 1 ] && [ "$(cat "$RUNS_FILE" 2>/dev/null || echo 0)" -ge "$MAX_RUNS_PER_DAY" ]; then
   summary skipped "" "daily cap reached: $MAX_RUNS_PER_DAY runs of $NAME today (MAX_RUNS_PER_DAY, per repo); continues tomorrow"; exit 0
+fi
+if [ "$CLAUDE_ENABLED" != 1 ]; then
+  _agy_left="$(agy_weekly_left)"
+  if [ -n "$_agy_left" ] && [ "$_agy_left" -lt "$AGY_MIN_WEEKLY" ]; then
+    summary skipped "" "agy Gemini weekly quota ${_agy_left}% < ${AGY_MIN_WEEKLY}% (Claude disabled); waiting for reset"
+    exit 0
+  fi
 fi
 
 cd "$REPO"
@@ -399,7 +412,15 @@ run_agy() { # <mode> <model> <timeout> <template> <json_out> — Antigravity CLI
   return "$rc"
 }
 run_agent() { # <claude|agy> <mode> <model> <effort> <timeout> <template> <json_out>
-  if [ "$1" = agy ]; then run_agy "$2" "$3" "$5" "$6" "$7"; else run_claude "$2" "$3" "$4" "$5" "$6" "$7"; fi
+  if [ "$1" = agy ]; then
+    run_agy "$2" "$3" "$5" "$6" "$7"
+  else
+    if [ "$CLAUDE_ENABLED" != 1 ]; then
+      echo "== $2: refused claude call (CLAUDE_ENABLED=$CLAUDE_ENABLED)"
+      return 1
+    fi
+    run_claude "$2" "$3" "$4" "$5" "$6" "$7"
+  fi
 }
 result_of() { # final text of a claude ("result") or agy ("response") JSON reply
   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("result") or d.get("response") or "")' "$1" 2>/dev/null || true
@@ -465,7 +486,7 @@ coordinate() { # <status> <pr_url> <title> — product-direction pass: correctio
   open_coord="$(gh issue list --state open --search "協調者 in:title" --json number -q length 2>/dev/null || echo "$MAX_OPEN_COORD_ISSUES")"
   if [ "$open_coord" -lt "$cap" ]; then COORD_CAN_OPEN=yes; else COORD_CAN_OPEN=no; fi
   export COORD_CAN_OPEN REVIEW_VERDICT REVIEW_TEXT
-  apply_choice coord claude "$COORD_MODEL" "$COORD_EFFORT"
+  if [ "$CLAUDE_ENABLED" = 1 ]; then apply_choice coord claude "$COORD_MODEL" "$COORD_EFFORT"; else apply_choice coord agy gemini-4-neon-high -; fi
   run_stage coord coord 30m "$HERE/coordinator-prompt.md" "$LOGDIR/$NAME-$TS.coord.json" || rc=$?
   if [ "${PICK[coord]%% *}" = agy ]; then python3 -I "$HERE/coord_actions.py" "$LOGDIR/$NAME-$TS.coord.json" || true; fi
   if [ -n "$IDEAS" ]; then open_ideas; fi
@@ -497,7 +518,7 @@ fi
 IDEAS_WAITING="$(ideas_waiting)" || IDEAS_WAITING="every issue whose title starts with [協調者][構想]"
 export IDEAS_WAITING="${IDEAS_WAITING:-none}"
 rc=0
-apply_choice plan claude "$PLAN_MODEL" "$PLAN_EFFORT"
+if [ "$CLAUDE_ENABLED" = 1 ]; then apply_choice plan claude "$PLAN_MODEL" "$PLAN_EFFORT"; else apply_choice plan agy "gemini-4-neon-$PLAN_EFFORT" -; fi
 run_stage plan plan 60m "$HERE/plan-prompt.md" "$LOGDIR/$NAME-$TS.plan.json" || rc=$?
 plan_out="$(result_of "$LOGDIR/$NAME-$TS.plan.json")"
 RUN_NOTES="$(sed -n '/^NOTES:/,/^\(DIFFICULTY\|NO_CHANGE\):/p' <<<"$plan_out" | sed '1d;/^\(DIFFICULTY\|NO_CHANGE\):/d' || true)"
@@ -530,7 +551,7 @@ read -ra TESTER <<<"${PICK[tester]}"
 rc=0
 run_stage exec exec 2h "$HERE/execute-prompt.md" "$LOGDIR/$NAME-$TS.exec.json" || rc=$?
 read -ra CODER <<<"${PICK[exec]}" # the default, when the pinned coder could not start
-if stage_pinned exec && ! stage_pinned tester && [ "${CODER[0]}" = "${TESTER[0]}" ]; then
+if [ "$CLAUDE_ENABLED" = 1 ] && stage_pinned exec && ! stage_pinned tester && [ "${CODER[0]}" = "${TESTER[0]}" ]; then
   pick_roles "$DIFFICULTY" "${CODER[0]}" # the coder fell back to the tester's family: the default tester switches sides
   read -ra CODER <<<"${PICK[exec]}"; apply_choice tester "${TESTER[@]}"; read -ra TESTER <<<"${PICK[tester]}"
 fi
@@ -630,7 +651,7 @@ fi
 # 2b. docs — CHANGELOG + Traditional Chinese manuals, humanized. Docs-only: a commit touching anything else is dropped.
 export HUMANIZER="$(cat "$HUMANIZER_MD" 2>/dev/null || echo '(humanizer guidelines not found — write plainly and specifically)')"
 before_docs="$(git rev-parse HEAD)"
-apply_choice docs claude "$EXEC_MODEL" "$EXEC_EFFORT"
+if [ "$CLAUDE_ENABLED" = 1 ]; then apply_choice docs claude "$EXEC_MODEL" "$EXEC_EFFORT"; else apply_choice docs agy gemini-helium-low -; fi
 run_stage docs docs 30m "$HERE/docs-prompt.md" "$LOGDIR/$NAME-$TS.docs.json" || true
 if [ "${PICK[docs]%% *}" = agy ]; then commit_leftovers "docs: update the changelog and manuals"; fi
 if git -c core.quotepath=false diff --name-only "$before_docs..HEAD" | grep -qv '\.md$'; then
@@ -642,7 +663,7 @@ readme_translations() { ls README[_.][a-z][a-z].md README[_.][a-z][a-z]-*.md 2>/
 export README_TRANSLATIONS="$(readme_translations)"
 if [ -n "$README_TRANSLATIONS" ] && ! git diff --quiet "origin/$BASE...HEAD" -- README.md; then
   before_tr="$(git rev-parse HEAD)"
-  apply_choice translate claude "$TRANSLATE_MODEL" "$TRANSLATE_EFFORT"
+  if [ "$CLAUDE_ENABLED" = 1 ]; then apply_choice translate claude "$TRANSLATE_MODEL" "$TRANSLATE_EFFORT"; else apply_choice translate agy gemini-helium-low -; fi
   run_stage translate translate 20m "$HERE/translate-prompt.md" "$LOGDIR/$NAME-$TS.translate.json" || true
   if [ "${PICK[translate]%% *}" = agy ]; then commit_leftovers "docs: sync the README translations"; fi
   if git -c core.quotepath=false diff --name-only "$before_tr..HEAD" | grep -qvE '^README[_.][^/]*\.md$'; then
@@ -746,11 +767,11 @@ ai_review() { # sets REVIEW_VERDICT (APPROVE|BLOCK) and REVIEW_TEXT
   local rc=0 out decided
   # Docs/tests-only or clearly low-risk diffs get a medium-effort review (user, 2026-12-14: Gemini Decision 1
   # judges the diff in decision.py); without Decision 1 the review stays at REVIEW_EFFORT.
-  if ! stage_pinned review && decided="$(git diff "origin/$BASE...HEAD" | python3 -I "${DECISION_PY:-$HERE/decision.py}" review-effort)"; then
+  if [ "$CLAUDE_ENABLED" = 1 ] && ! stage_pinned review && decided="$(git diff "origin/$BASE...HEAD" | python3 -I "${DECISION_PY:-$HERE/decision.py}" review-effort)"; then
     REVIEW_EFFORT="$(sed -n 1p <<<"$decided")"
     echo "== review effort $REVIEW_EFFORT: $(sed -n 2p <<<"$decided")"
   fi
-  apply_choice review claude "$REVIEW_MODEL" "$REVIEW_EFFORT"
+  if [ "$CLAUDE_ENABLED" = 1 ]; then apply_choice review claude "$REVIEW_MODEL" "$REVIEW_EFFORT"; else apply_choice review agy gemini-4-neon-high -; fi
   run_stage review review 30m "$HERE/review-prompt.md" "$LOGDIR/$NAME-$TS.review.json" || rc=$?
   read -r _ REVIEW_MODEL REVIEW_EFFORT <<<"${PICK[review]}" # the comment names the model that reviewed
   out="$(result_of "$LOGDIR/$NAME-$TS.review.json")"

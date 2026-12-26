@@ -29,6 +29,9 @@ READ_ONLY_STAGES = ("plan", "review", "coord")
 # Proved 2026-12-19: real agy refused edits, gh (also via gh api, sh -c, absolute path), python writes and git commit
 # under improve.sh's AGY_READONLY rules; smoke-test.sh agyreadonly covers the pipeline side.
 AGY_READ_ONLY_PROVEN = True
+# Owner cancelled Claude subscription (2026-12-26); set CLAUDE_ENABLED=1 to re-enable Claude options.
+CLAUDE_ENABLED = os.environ.get("CLAUDE_ENABLED", "0") == "1"
+CLAUDE_DISABLED_WHY = "已取消訂閱"
 
 CLAUDE_EFFORTS = ["low", "medium", "high", "auto"]
 CLAUDE_MODELS = {m: CLAUDE_EFFORTS for m in ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6")}
@@ -179,13 +182,13 @@ def catalog() -> dict:
     for stage in STAGES:
         agy_on = stage not in READ_ONLY_STAGES or AGY_READ_ONLY_PROVEN
         stages[stage] = {
-            "claude": {"enabled": True, "why": "", "models": _models(stage, "claude")},
+            "claude": {"enabled": CLAUDE_ENABLED, "why": "" if CLAUDE_ENABLED else CLAUDE_DISABLED_WHY, "models": _models(stage, "claude")},
             "agy": {"enabled": agy_on, "why": "" if agy_on else "尚未啟用", "models": _models(stage, "agy")},
         }
     return {
         "stages": stages,
         "backends": {
-            "claude": {"enabled": True, "why": ""},
+            "claude": {"enabled": CLAUDE_ENABLED, "why": "" if CLAUDE_ENABLED else CLAUDE_DISABLED_WHY},
             "agy": {"enabled": True, "why": ""},
             "gpt": {"enabled": False, "why": "尚未啟用"},
             "ollama": {"enabled": False, "why": "尚未啟用"},  # waits for multi-agents #222

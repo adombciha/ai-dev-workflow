@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exercises improve.sh end to end with a fake `claude` and DRY_RUN=1: no model calls, no push, no PR.
-# Usage: smoke-test.sh [repo] [weaken|reject|nodocs|flaky|execnochange|ci|readme|notrans|testerbug|testwrong|agycoder|converge|stagecfg|stagefail|agyreadonly|privacy|checkfail]
+# Usage: smoke-test.sh [repo] [weaken|reject|nodocs|flaky|execnochange|ci|readme|notrans|testerbug|testwrong|agycoder|converge|stagecfg|stagefail|agyreadonly|agyonly|privacy|checkfail]
 #   default — a harmless commit: must pass every gate and be marked "可自動 merge"
 #   weaken  — the fake agent adds a skipped test: the auto-merge gate must refuse it
 #   reject  — a harmless commit, but the fake AI reviewer blocks it: no auto-merge
@@ -18,6 +18,8 @@
 #   stagefail — exec pinned to agy, which fails before doing anything: the default coder runs and the PR footer says so
 #   agyreadonly — plan, review and coordinator pinned to agy: read-only settings and plan mode, GitHub data in the
 #               prompt, a stray file from the reviewer reverted, the coordinator's ACTIONS_JSON handled (dry run)
+#   agyonly — default CLAUDE_ENABLED=0: Claude disabled in stage_config, low quota skips cleanly, empty config runs
+#             every stage on agy with zero Claude calls, and did_not_start falls back to agy default
 #   privacy — fake Decision blocks the PR text: status privacy_blocked, no push, the local branch kept
 #   checkfail — fake Decision exits 2 (no verdict): gh-post refuses with 11, same outcome as privacy
 #   ci      — no run: ci_passed against a scripted fake gh (registration delay, pending, fail, endless hiccup)
@@ -93,14 +95,32 @@ fi
 if [[ "$*" != *'"command(git push)"'* || "$*" != *"--dangerously-skip-permissions"* ]]; then
   echo '{"response":"NO_CHANGE: smoke: agy was called without its deny rules"}'; exit 0
 fi
-if [[ "$*" == *"You are the TESTER"* ]]; then
+if [[ "$*" == *"DOCUMENTATION writer"* ]]; then
+  if [ "${FAKE_MODE:-}" != nodocs ]; then
+    mkdir -p docs/zh-TW
+    if [ -f CHANGELOG.md ]; then printf '\n## Smoke\n\n- smoke\n' >>CHANGELOG.md
+    else printf '# Changelog\n\n## [Unreleased]\n\n### Tests\n\n- smoke\n' >CHANGELOG.md; fi
+    for m in 操作說明 軟體手冊; do
+      if [ -f "docs/zh-TW/$m.md" ]; then printf '\nsmoke\n' >>"docs/zh-TW/$m.md"; else printf '# %s\n\nsmoke\n' "$m" >"docs/zh-TW/$m.md"; fi
+    done
+  fi
+  if [ "${FAKE_MODE:-}" = readme ] || [ "${FAKE_MODE:-}" = notrans ]; then
+    printf '\nsmoke readme line\n' >>README.md
+  fi
+  echo '{"response":"DOCS: smoke by agy"}'
+elif [[ "$*" == *"You are the TRANSLATOR"* ]]; then
+  if [ "${FAKE_MODE:-}" != notrans ]; then
+    for f in $README_TRANSLATIONS; do printf '\nsmoke readme line\n' >>"$f"; done
+  fi
+  echo '{"response":"TRANSLATED: smoke by agy"}'
+elif [[ "$*" == *"You are the TESTER"* ]]; then
   "$FAKE_DIR/write-tester-test"
   if [ "${FAKE_MODE:-}" = testerbug ] || [ "${FAKE_MODE:-}" = testwrong ]; then
     echo '{"response":"BUG: smoke: SMOKE_FIXED.txt is missing"}'
   else
     echo '{"response":"TESTED: smoke tests by agy"}'
   fi
-elif [[ "$*" == *"You are the EXECUTOR"* ]] && [ "${FAKE_MODE:-}" = stagefail ]; then # how agy fails on an unknown model
+elif [[ "$*" == *"You are the EXECUTOR"* ]] && { [ "${FAKE_MODE:-}" = stagefail ] || [ "${FAKE_FAIL_EXEC_MODEL:-}" = "$4" ]; }; then # how agy fails on an unknown model
   echo '{"conversation_id":"","status":"ERROR","response":"","error":"smoke: model not recognized"}'; exit 1
 elif [[ "$*" == *"You are the EXECUTOR"* ]]; then # agy as the coder leaves its edit uncommitted
   echo "smoke" >SMOKE_TEST.txt
@@ -214,8 +234,15 @@ EOF
   check 1 "1 HTTP 502: Bad Gateway"
   echo "smoke test OK (ci)"; exit 0
 fi
-run_improve() { FAKE_DIR="$FAKE" FAKE_MODE="$MODE" CLAUDE_BIN="$FAKE/claude" AGY_BIN="$FAKE/agy" SMOKE_STATE="$FAKE/state" \
-  STAGE_CONFIG="$FAKE/stage-models.json" DECISION_PY="$FAKE/decision.py" DRY_RUN=1 "$HERE/improve.sh" "$REPO_NAME"; }
+run_improve() {
+  if [ "$MODE" = agyonly ]; then
+    FAKE_DIR="$FAKE" FAKE_MODE="$MODE" CLAUDE_BIN="${CLAUDE_BIN:-$FAKE/claude}" AGY_BIN="$FAKE/agy" SMOKE_STATE="$FAKE/state" \
+      STAGE_CONFIG="$FAKE/stage-models.json" DECISION_PY="$FAKE/decision.py" DRY_RUN=1 "$HERE/improve.sh" "$REPO_NAME"
+  else
+    FAKE_DIR="$FAKE" FAKE_MODE="$MODE" CLAUDE_ENABLED="${CLAUDE_ENABLED:-1}" CLAUDE_BIN="${CLAUDE_BIN:-$FAKE/claude}" AGY_BIN="$FAKE/agy" SMOKE_STATE="$FAKE/state" \
+      STAGE_CONFIG="$FAKE/stage-models.json" DECISION_PY="$FAKE/decision.py" DRY_RUN=1 "$HERE/improve.sh" "$REPO_NAME"
+  fi
+}
 mkdir -p "$FAKE/state"
 pin() { # <stage> <backend> <model> <effort> [decision] ... — the settings file the n8n page would write
   python3 -c '
@@ -246,6 +273,55 @@ import stage_config
 assert stage_config.catalog()["stages"]["plan"]["agy"]["enabled"], "read-only agy stages are not enabled"
 PY
   pin plan agy gemini-4-neon high - review agy gemini-4-neon high - coord agy gemini-4-neon high -
+fi
+if [ "$MODE" = agyonly ]; then
+  env -u CLAUDE_ENABLED python3 - "$HERE" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import stage_config
+assert stage_config.catalog()["backends"]["claude"]["enabled"] is False, "Claude must be disabled by default"
+PY
+  cat >"$FAKE/claude-forbidden" <<'EOF'
+#!/usr/bin/env bash
+echo "claude must not be called while CLAUDE_ENABLED=0" >&2
+exit 99
+EOF
+  chmod +x "$FAKE/claude-forbidden"
+  # 1) low Gemini weekly quota skips cleanly without calling Claude or any model
+  rm -f "$FAKE/cli-args"
+  got_quota="$(CLAUDE_BIN="$FAKE/claude-forbidden" FAKE_AGY_LEFT=5 run_improve)"
+  python3 - "$got_quota" <<'PY'
+import json, sys
+s = json.loads(sys.argv[1])
+assert s["status"] == "skipped" and "waiting for reset" in s["detail"], s
+PY
+  [ ! -e "$FAKE/cli-args" ] || { echo "model ran despite low quota: $(cat "$FAKE/cli-args")"; exit 1; }
+  # 2) default empty config runs every stage on agy with zero Claude calls
+  echo '{}' >"$FAKE/stage-models.json"
+  rm -f "$FAKE/cli-args"
+  got_default="$(CLAUDE_BIN="$FAKE/claude-forbidden" run_improve)"
+  python3 - "$got_default" "$FAKE/cli-args" <<'PY'
+import json, sys
+s = json.loads(sys.argv[1])
+ran = open(sys.argv[2], encoding="utf-8").read().splitlines()
+assert s["status"] == "dry_run" and "可自動 merge" in s["detail"], s
+assert not any(line.startswith("claude ") for line in ran), ran
+for want in ("agy gemini-4-neon-medium", "agy gemini-helium-high", "agy gemini-helium-low", "agy gemini-4-neon-high"):
+    assert want in ran, (want, ran)
+PY
+  # 3) did_not_start fallback under CLAUDE_ENABLED=0 falls back to agy default without calling Claude
+  pin exec agy gemini-helium high -
+  rm -f "$FAKE/cli-args"
+  got_fb="$(CLAUDE_BIN="$FAKE/claude-forbidden" FAKE_FAIL_EXEC_MODEL="gemini-helium-high" run_improve)"
+  python3 - "$got_fb" "$FAKE/cli-args" <<'PY'
+import json, sys
+s = json.loads(sys.argv[1])
+ran = open(sys.argv[2], encoding="utf-8").read().splitlines()
+assert s["status"] == "dry_run", s
+assert "實作 agy gemini-helium-high 沒跑起來，改用預設 agy gemini-4-neon-medium" in s["detail"], s
+assert not any(line.startswith("claude ") for line in ran), ran
+PY
+  echo "smoke test OK (agyonly)"; exit 0
 fi
 if [ "$MODE" = converge ]; then
   status() { python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print(s["status"], s["detail"])' "$1"; }

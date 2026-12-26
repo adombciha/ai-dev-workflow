@@ -28,6 +28,51 @@ def check(stage, choice):
 for stage in sc.STAGES:
     assert sc.resolve({}, stage) == ("default", "-", "-", "-"), stage
 
+# default: Claude is disabled since the subscription was cancelled (2026-12-26)
+assert sc.CLAUDE_ENABLED is False
+assert sc.catalog()["backends"]["claude"] == {"enabled": False, "why": sc.CLAUDE_DISABLED_WHY}
+for stage in sc.STAGES:
+    assert sc.catalog()["stages"][stage]["claude"]["enabled"] is False, stage
+    assert sc.catalog()["stages"][stage]["claude"]["why"] == sc.CLAUDE_DISABLED_WHY, stage
+assert check("exec", pick("claude", "claude-sonnet-5-6", "high"))[1]
+assert check("plan", pick("claude", "claude-opus-5-6", "high"))[1]
+assert not check("plan", pick("agy", "gemini-4-neon", "xhigh"))[1]
+assert not check("exec", pick("agy", "gemini-helium", "high"))[1]
+with tempfile.TemporaryDirectory() as tmp_off:
+    p_off = Path(tmp_off) / "stage-models.json"
+    p_off.write_text(json.dumps({"version": 1, "stages": {
+        "docs": pick("claude", "claude-haiku-5-5", "low"),
+        "exec": pick("agy", "gemini-helium", "high"),
+    }}))
+    cfg_off, warn_off = sc.load(p_off)
+    assert sc.resolve(cfg_off, "docs")[0] == "default"
+    assert sc.resolve(cfg_off, "exec") == ("agy", "gemini-helium", "high", "-")
+    assert len(warn_off) == 1 and "docs" in warn_off[0]
+    off_env = {k: v for k, v in os.environ.items() if k != "CLAUDE_ENABLED"}
+    off_env["STAGE_CONFIG"] = str(p_off)
+    bad_b64 = base64.b64encode(json.dumps({"stages": {"exec": pick("claude", "claude-sonnet-5-6", "high")}}).encode()).decode()
+    good_b64 = base64.b64encode(json.dumps({"stages": {"exec": pick("agy", "gemini-helium", "high")}}).encode()).decode()
+    before_off = p_off.read_bytes()
+    r_bad = subprocess.run([sys.executable, "-I", str(HERE / "stage_config.py"), "set", bad_b64],
+                           env=off_env, capture_output=True, text=True, check=False)
+    assert r_bad.returncode == 2 and p_off.read_bytes() == before_off, r_bad
+    r_good = subprocess.run([sys.executable, "-I", str(HERE / "stage_config.py"), "set", good_b64],
+                            env=off_env, capture_output=True, text=True, check=False)
+    assert r_good.returncode == 0 and r_good.stdout.strip() == "ok", r_good
+    csrf_off = json.loads(subprocess.run([sys.executable, "-I", str(HERE / "stage_config.py"), "show"],
+                                         env=off_env, capture_output=True, text=True, check=True).stdout)["csrf"]
+    r_ssh_ok = subprocess.run([str(HERE / "ssh-entry.sh")],
+                              env={**off_env, "SSH_ORIGINAL_COMMAND": f"cd /; stage-config set {good_b64} {csrf_off}"},
+                              capture_output=True, text=True, check=False)
+    assert r_ssh_ok.returncode == 0 and r_ssh_ok.stdout.strip() == "ok", r_ssh_ok
+    r_ssh_claude = subprocess.run([str(HERE / "ssh-entry.sh")],
+                                  env={**off_env, "SSH_ORIGINAL_COMMAND": f"cd /; stage-config set {bad_b64} {csrf_off}"},
+                                  capture_output=True, text=True, check=False)
+    assert r_ssh_claude.returncode == 2, r_ssh_claude
+
+# re-enable Claude for the remaining allow-list & legacy CLI checks
+sc.CLAUDE_ENABLED = True
+
 # allowed picks pass and resolve to safe tokens
 config, errors = check("exec", pick("agy", "gemini-4-neon", "high"))
 assert not errors, errors
@@ -121,7 +166,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sc.resolve(config, "exec")[0] == "default" and sc.resolve(config, "docs")[1] == "claude-haiku-5-5"
     assert len(warnings) == 1 and "exec" in warnings[0]
 
-    env = {**os.environ, "STAGE_CONFIG": str(path)}
+    env = {**os.environ, "STAGE_CONFIG": str(path), "CLAUDE_ENABLED": "1"}
 
     def cli(*args):
         return subprocess.run([sys.executable, "-I", str(HERE / "stage_config.py"), *args],
